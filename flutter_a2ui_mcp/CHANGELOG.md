@@ -1,3 +1,8 @@
+## 1.2.5
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` dependency to `^1.5.18` (Web CORS `X-Request-ID` stripping & `LLMService.httpClientFactory`) and `flutter_ui_mcp_core` dependency to `^1.5.22`.
+
 ## 1.2.4
 
 - **Synchronized Suite Upgrade**:

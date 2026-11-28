@@ -1,3 +1,8 @@
+## 1.5.22
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` dependency to `^1.5.18` (strips `X-Request-ID` header to prevent Flutter Web CORS preflight blocks on strict OpenAI-compatible gateways, and adds `LLMService.httpClientFactory`).
+
 ## 1.5.21
 
 * **Request Timeout Configuration UI (`LlmAdvancedSettingsForm`, `LlmProfilesTab`)**:

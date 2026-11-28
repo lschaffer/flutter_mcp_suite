@@ -33,6 +33,29 @@ class LLMService {
   })?
   embeddedStreamHandler;
 
+  /// Optional factory for creating underlying [http.Client] instances used by
+  /// LLM adapters (e.g. to route Flutter Web requests through a same-origin
+  /// proxy or attach custom transport behavior).
+  ///
+  /// When `null`, a standard [http.Client] is created.
+  static http.Client Function()? httpClientFactory;
+
+  static http.Client _createHttpClient() =>
+      httpClientFactory?.call() ?? http.Client();
+
+  /// Wraps [inner] with the OpenAI-compatible request/response patch client
+  /// (strips CORS-unfriendly headers such as `X-Request-ID`, normalizes
+  /// messages/tool calls, and enforces request timeouts). Visible for testing.
+  static http.Client wrapOpenAiCompatibleHttpClient(
+    http.Client inner, {
+    Duration timeout = const Duration(seconds: 180),
+    bool isMistral = false,
+  }) => _OpenAiCompatiblePatchClient(
+    inner,
+    timeout: timeout,
+    isMistral: isMistral,
+  );
+
   static T _getOrCreateClient<T>({
     required String key,
     required T Function() create,
@@ -508,7 +531,7 @@ class LLMService {
           connectTimeout: connectTimeout,
         ),
         httpClient: _OpenAiCompatiblePatchClient(
-          http.Client(),
+          _createHttpClient(),
           timeout: config.timeout,
         ),
       ),
@@ -545,7 +568,10 @@ class LLMService {
           timeout: config.timeout,
           connectTimeout: connectTimeout,
         ),
-        httpClient: _MistralPatchClient(http.Client(), timeout: config.timeout),
+        httpClient: _MistralPatchClient(
+          _createHttpClient(),
+          timeout: config.timeout,
+        ),
       ),
     );
     return await _generateOpenAIWithClient(
@@ -581,7 +607,7 @@ class LLMService {
           connectTimeout: connectTimeout,
         ),
         httpClient: _OpenAiCompatiblePatchClient(
-          http.Client(),
+          _createHttpClient(),
           timeout: config.timeout,
         ),
       ),
@@ -618,7 +644,10 @@ class LLMService {
           timeout: config.timeout,
           connectTimeout: connectTimeout,
         ),
-        httpClient: _MistralPatchClient(http.Client(), timeout: config.timeout),
+        httpClient: _MistralPatchClient(
+          _createHttpClient(),
+          timeout: config.timeout,
+        ),
       ),
     );
     return _streamOpenAIWithClient(
@@ -837,6 +866,7 @@ class LLMService {
           authProvider: anthropic.ApiKeyProvider(config.apiKey),
           timeout: config.timeout,
         ),
+        httpClient: httpClientFactory?.call(),
       ),
     );
 
@@ -1010,6 +1040,7 @@ class LLMService {
           authProvider: anthropic.ApiKeyProvider(config.apiKey),
           timeout: config.timeout,
         ),
+        httpClient: httpClientFactory?.call(),
       ),
     );
 
@@ -1221,6 +1252,7 @@ class LLMService {
           authProvider: gemini.ApiKeyProvider(config.apiKey),
           timeout: config.timeout,
         ),
+        httpClient: httpClientFactory?.call(),
       ),
     );
 
@@ -1431,6 +1463,7 @@ class LLMService {
           authProvider: gemini.ApiKeyProvider(config.apiKey),
           timeout: config.timeout,
         ),
+        httpClient: httpClientFactory?.call(),
       ),
     );
 
@@ -1770,6 +1803,7 @@ class LLMService {
           defaultHeaders: headers,
           timeout: config.timeout,
         ),
+        httpClient: httpClientFactory?.call(),
       ),
     );
 
@@ -1850,6 +1884,7 @@ class LLMService {
           defaultHeaders: headers,
           timeout: config.timeout,
         ),
+        httpClient: httpClientFactory?.call(),
       ),
     );
 
@@ -2157,7 +2192,9 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
           if (changed) {
             final cleanHeaders = Map<String, String>.from(request.headers);
             cleanHeaders.removeWhere(
-              (key, _) => key.toLowerCase() == 'content-length',
+              (key, _) =>
+                  key.toLowerCase() == 'content-length' ||
+                  key.toLowerCase() == 'x-request-id',
             );
             requestToSend = http.Request(request.method, request.url)
               ..headers.addAll(cleanHeaders)
@@ -2166,6 +2203,13 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
         }
       } catch (_) {}
     }
+
+    // Strip X-Request-ID on all outgoing requests to prevent Flutter Web CORS
+    // preflight failures on OpenAI-compatible gateways that do not list
+    // x-request-id in Access-Control-Allow-Headers.
+    requestToSend.headers.removeWhere(
+      (key, _) => key.toLowerCase() == 'x-request-id',
+    );
 
     final streamed = await _inner.send(requestToSend).timeout(timeout);
 

@@ -1,3 +1,10 @@
+## 1.5.18
+
+- **Web CORS `X-Request-ID` Header Stripping & Pluggable HTTP Client Hook (`LLMService`)**:
+  - Stripped `x-request-id` (case-insensitively) in `_OpenAiCompatiblePatchClient.send()` on all outgoing OpenAI / OpenAI-compatible / Mistral requests to prevent Flutter Web CORS preflight blocks on strict gateways that do not list `x-request-id` in `Access-Control-Allow-Headers`.
+  - Added `static http.Client Function()? httpClientFactory;` on `LLMService` so Flutter Web apps can plug in a custom same-origin proxy transport.
+  - Added unit tests in `test/cors_header_stripping_test.dart`.
+
 ## 1.5.17
 
 - **Resilient HTTP / Stream Inactivity Retry, Truncated Stream Guard & Heartbeats (`McpAgentEngine`, `LLMService`)**:

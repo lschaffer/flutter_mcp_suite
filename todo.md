@@ -135,3 +135,26 @@ In `ExportDocumentDialog`, `_isMobile` is `!kIsWeb && (Platform.isAndroid || Pla
 - [x] **Detect Abrupt / Incomplete SSE Streams**: Track whether the SSE stream terminated cleanly (`finish_reason` received or `[DONE]` sentinel) vs. dropped mid-stream with a socket error/timeout. On mid-stream drop before `finish_reason`, retry the turn (or surface a retryable error) instead of silently accepting a truncated 1–3 word fragment as the final assistant answer.
 - [x] **Emit Heartbeat / Reasoning Progress Events**: While receiving `reasoning_content` or `tool_calls` delta chunks during SSE streaming, emit throttled `AgentLogEvent` heartbeats (e.g. every 5–10s: `'Model reasoning...'` / `'Preparing tool call...'`) so UIs distinguish active generation from a hung provider socket.
 - [x] **Unit Tests & Release**: Add unit tests simulating a stalled socket retry and a mid-stream SSE drop before `[DONE]`, run `dart test` / `dart analyze`, and bump `dart_mcp_core` version.
+
+
+---
+
+## 8. `dart_mcp_core` — Strip `X-Request-ID` Header to Prevent Web CORS Preflight Blocks (`llm_service.dart`)
+
+**File:** `dart_mcp_core/lib/src/llm/llm_service.dart` (lines 2130–2175, `_OpenAiCompatiblePatchClient.send`)
+
+### Root Cause
+1. `openai_dart` (`^13.0.0`) automatically attaches an `X-Request-ID` header on every outgoing request (in `request_builder.dart` / `logging_interceptor.dart`).
+2. On Flutter Web (e.g. `https://anyserver.com/anyagenticapp/`), strict OpenAI-compatible gateways such as `https://inference.hetzner.com/v1/chat/completions` allow the origin via CORS, **but** do not list `x-request-id` in `Access-Control-Allow-Headers`:
+   > `Access to fetch at 'https://inference.hetzner.com/v1/chat/completions' from origin 'https://anyserver.com' has been blocked by CORS policy: Request header field x-request-id is not allowed by Access-Control-Allow-Headers in preflight response.`
+3. `_OpenAiCompatiblePatchClient.send()` wraps every OpenAI, OpenAI-Compatible, and Mistral `OpenAIClient` and currently strips `content-length`, but leaves `x-request-id` intact.
+
+### Required Fixes
+- [x] **Strip `x-request-id` in `_OpenAiCompatiblePatchClient.send()`**: Remove `x-request-id` (case-insensitively) from `requestToSend.headers` for **all** outgoing requests right before `await _inner.send(requestToSend)` (and inside `cleanHeaders` when rewriting `chat/completions`):
+  ```dart
+  requestToSend.headers.removeWhere(
+    (key, _) => key.toLowerCase() == 'x-request-id',
+  );
+  ```
+- [x] **(Optional) Pluggable Web HTTP Client / Proxy Hook**: Expose an optional `static http.Client Function()? httpClientFactory;` on `LLMService` so Web apps can plug in a same-origin `/llm-proxy` transport for providers that do not send `Access-Control-Allow-Origin` at all (e.g. Anthropic, DeepInfra, or custom enterprise gateways).
+- [x] **Unit Tests & Release**: Add a unit test verifying `_OpenAiCompatiblePatchClient` strips `X-Request-ID` / `x-request-id` before forwarding to `_inner`, run `dart test` / `dart analyze`, and bump `dart_mcp_core` version.

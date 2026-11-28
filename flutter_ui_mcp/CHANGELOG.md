@@ -1,3 +1,8 @@
+## 1.5.22
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` to `^1.5.18` (Web CORS `X-Request-ID` stripping & `LLMService.httpClientFactory`) and `flutter_ui_mcp_core` to `^1.5.22`.
+
 ## 1.5.21
 
 * **Synchronized Suite Upgrade**:
