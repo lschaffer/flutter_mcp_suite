@@ -96,10 +96,28 @@ class LlmConfig {
   final int tokenWarningThreshold;
   final int timeoutSeconds;
 
+  /// Standardized reasoning effort presets supported across modern LLM providers
+  /// (`low`, `medium`, `high` are universal; `none`, `minimal`, `xhigh`, `max`
+  /// are model/provider-dependent). Custom strings are also allowed.
+  static const List<String> standardReasoningEfforts = [
+    'none',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ];
+
   // Flags
   final bool isSlm;
   final bool isMultiModal;
   final bool thinking;
+
+  /// Optional reasoning / thinking effort level (e.g. `'low'`, `'medium'`,
+  /// `'high'`, `'max'`, `'none'`, or a model-specific custom string).
+  /// When `null` or empty, the provider/model default is used.
+  final String? reasoningEffort;
   final bool useNativeToolCall;
   final bool useSafeToolCall;
   final bool useStreaming;
@@ -126,6 +144,7 @@ class LlmConfig {
     this.isSlm = false,
     this.isMultiModal = true,
     this.thinking = false,
+    this.reasoningEffort,
     this.useNativeToolCall = true,
     this.useSafeToolCall = false,
     this.useStreaming = false,
@@ -194,6 +213,8 @@ class LlmConfig {
     bool? isSlm,
     bool? isMultiModal,
     bool? thinking,
+    String? reasoningEffort,
+    bool clearReasoningEffort = false,
     bool? useNativeToolCall,
     bool? useSafeToolCall,
     bool? useStreaming,
@@ -221,6 +242,9 @@ class LlmConfig {
       isSlm: isSlm ?? this.isSlm,
       isMultiModal: isMultiModal ?? this.isMultiModal,
       thinking: thinking ?? this.thinking,
+      reasoningEffort: clearReasoningEffort
+          ? null
+          : (reasoningEffort ?? this.reasoningEffort),
       useNativeToolCall: useNativeToolCall ?? this.useNativeToolCall,
       useSafeToolCall: useSafeToolCall ?? this.useSafeToolCall,
       useStreaming: useStreaming ?? this.useStreaming,
@@ -251,6 +275,10 @@ class LlmConfig {
     'isSlm': isSlm,
     'isMultiModal': isMultiModal,
     'thinking': thinking,
+    if (reasoningEffort != null && reasoningEffort!.trim().isNotEmpty) ...{
+      'reasoningEffort': reasoningEffort!.trim(),
+      'reasoning_effort': reasoningEffort!.trim(),
+    },
     'useNativeToolCall': useNativeToolCall,
     'useSafeToolCall': useSafeToolCall,
     'useStreaming': useStreaming,
@@ -299,10 +327,19 @@ class LlmConfig {
       isSlm: json['isSlm'] as bool? ?? false,
       isMultiModal: json['isMultiModal'] as bool? ?? true,
       thinking: json['thinking'] as bool? ?? false,
+      reasoningEffort: _parseReasoningEffort(
+        json['reasoningEffort'] ?? json['reasoning_effort'],
+      ),
       useNativeToolCall: json['useNativeToolCall'] as bool? ?? true,
       useSafeToolCall: json['useSafeToolCall'] as bool? ?? false,
       useStreaming: json['useStreaming'] as bool? ?? false,
     );
+  }
+
+  static String? _parseReasoningEffort(Object? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 }
 

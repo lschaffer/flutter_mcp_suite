@@ -1,3 +1,8 @@
+## 1.2.6
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` dependency to `^1.5.19` (`LlmConfig.reasoningEffort` across OpenAI, Anthropic, Gemini, and Ollama) and `flutter_ui_mcp_core` dependency to `^1.5.23` (Reasoning Effort preset dropdown + custom input in LLM Advanced Settings).
+
 ## 1.2.5
 
 - **Synchronized Suite Upgrade**:

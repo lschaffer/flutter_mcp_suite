@@ -1370,6 +1370,7 @@ class LlmAdvancedSettingsForm extends StatelessWidget {
   final TextEditingController? maxToolCallsCtrl;
   final TextEditingController? turnLimitCtrl;
   final TextEditingController? timeoutSecondsCtrl;
+  final TextEditingController? reasoningEffortCtrl;
 
   const LlmAdvancedSettingsForm({
     super.key,
@@ -1394,6 +1395,7 @@ class LlmAdvancedSettingsForm extends StatelessWidget {
     this.maxToolCallsCtrl,
     this.turnLimitCtrl,
     this.timeoutSecondsCtrl,
+    this.reasoningEffortCtrl,
   });
 
   @override
@@ -1623,6 +1625,42 @@ class LlmAdvancedSettingsForm extends StatelessWidget {
           value: thinking,
           onChanged: (v) => onThinkingChanged(v),
         ),
+        if (reasoningEffortCtrl != null)
+          TextFormField(
+            controller: reasoningEffortCtrl,
+            decoration: InputDecoration(
+              labelText: 'Reasoning Effort',
+              hintText: 'Default (auto) — e.g. low, medium, high, max',
+              helperText:
+                  'Select a preset or type a custom model-specific value (leave empty for model default)',
+              helperStyle: const TextStyle(fontSize: 10, color: Colors.grey),
+              border: const OutlineInputBorder(),
+              prefixIcon: const Icon(Icons.psychology_outlined),
+              isDense: true,
+              suffixIcon: PopupMenuButton<String>(
+                tooltip: 'Select reasoning effort preset',
+                icon: const Icon(Icons.arrow_drop_down),
+                onSelected: (value) {
+                  reasoningEffortCtrl!.text = value == '__default__'
+                      ? ''
+                      : value;
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem<String>(
+                    value: '__default__',
+                    child: Text('Default (Auto)'),
+                  ),
+                  const PopupMenuDivider(),
+                  ...LlmConfig.standardReasoningEfforts.map(
+                    (level) => PopupMenuItem<String>(
+                      value: level,
+                      child: Text(level),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,

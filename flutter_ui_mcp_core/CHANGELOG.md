@@ -1,3 +1,10 @@
+## 1.5.23
+
+* **Reasoning Effort Settings UI (`LlmAdvancedSettingsForm`, `LlmProfilesTab`)**:
+  * Added optional `reasoningEffortCtrl` and a **Reasoning Effort** combo input field (preset dropdown for `Default (Auto)` and `LlmConfig.standardReasoningEfforts`, plus free-text entry for custom model-specific strings such as `max`, `xhigh`, etc.) to `LlmAdvancedSettingsForm`.
+  * Wired `_reasoningEffortCtrl` in `LlmProfilesTab` when adding, editing, and saving `LlmConfig` profiles.
+  * Upgraded `dart_mcp_core` dependency to `^1.5.19`.
+
 ## 1.5.22
 
 * **Synchronized Suite Upgrade**:

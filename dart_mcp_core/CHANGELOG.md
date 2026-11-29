@@ -1,3 +1,14 @@
+## 1.5.19
+
+- **Configurable Reasoning Effort (`LlmConfig.reasoningEffort`) Across Providers**:
+  - Added `LlmConfig.reasoningEffort` (nullable `String?`, supporting both `reasoningEffort` and `reasoning_effort` JSON keys plus `copyWith(..., clearReasoningEffort: true)`) and `LlmConfig.standardReasoningEfforts` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), while preserving `LlmConfig.thinking` (`bool`).
+  - Wired `reasoningEffort` and `thinking` into all provider adapters in `LLMService`:
+    - **OpenAI / OpenAI-Compatible / Mistral**: maps standard values to `openai.ReasoningEffort` and injects custom model-specific `reasoning_effort` strings directly via `_OpenAiCompatiblePatchClient`.
+    - **Anthropic Claude**: maps to `outputConfig: OutputConfig(effort: EffortLevel.*)` alongside `ThinkingConfig.adaptive()` / `ThinkingConfig.disabled()`.
+    - **Google Gemini**: maps to `ThinkingConfig(thinkingLevel: ...)` (and `thinkingBudget: 0` for `'none'`).
+    - **Ollama**: maps to `think: ThinkValue.level(...)` / `ThinkValue.enabled(...)` / `ThinkValue.string(...)` for custom model-defined levels.
+  - Added unit tests in `test/reasoning_effort_test.dart`.
+
 ## 1.5.18
 
 - **Web CORS `X-Request-ID` Header Stripping & Pluggable HTTP Client Hook (`LLMService`)**:

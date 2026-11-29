@@ -169,6 +169,98 @@ class LLMService {
     String? systemPrompt,
   ) => _buildOllamaChatMessages(messages, systemPrompt);
 
+  static String? _normalizedReasoningEffort(LlmConfig config) {
+    final raw = config.reasoningEffort?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return raw;
+  }
+
+  static openai.ReasoningEffort? _parseOpenAiReasoningEffort(String? raw) {
+    if (raw == null) return null;
+    return switch (raw.toLowerCase()) {
+      'none' => openai.ReasoningEffort.none,
+      'minimal' => openai.ReasoningEffort.minimal,
+      'low' => openai.ReasoningEffort.low,
+      'medium' => openai.ReasoningEffort.medium,
+      'high' => openai.ReasoningEffort.high,
+      'xhigh' => openai.ReasoningEffort.xhigh,
+      'max' => openai.ReasoningEffort.max,
+      _ => null,
+    };
+  }
+
+  static String? _customOpenAiReasoningEffort(LlmConfig config) {
+    final raw = _normalizedReasoningEffort(config);
+    if (raw == null) return null;
+    return _parseOpenAiReasoningEffort(raw) == null ? raw : null;
+  }
+
+  static anthropic.OutputConfig? _buildAnthropicOutputConfig(LlmConfig config) {
+    final raw = _normalizedReasoningEffort(config);
+    if (raw == null) return null;
+    final level = switch (raw.toLowerCase()) {
+      'minimal' || 'low' => anthropic.EffortLevel.low,
+      'medium' => anthropic.EffortLevel.medium,
+      'high' => anthropic.EffortLevel.high,
+      'xhigh' => anthropic.EffortLevel.xhigh,
+      'max' => anthropic.EffortLevel.max,
+      _ => null,
+    };
+    return level != null ? anthropic.OutputConfig(effort: level) : null;
+  }
+
+  static anthropic.ThinkingConfig? _buildAnthropicThinkingConfig(
+    LlmConfig config,
+  ) {
+    final raw = _normalizedReasoningEffort(config);
+    if (raw != null && raw.toLowerCase() == 'none') {
+      return anthropic.ThinkingConfig.disabled();
+    }
+    if (config.thinking) {
+      return anthropic.ThinkingConfig.adaptive();
+    }
+    return null;
+  }
+
+  static gemini.ThinkingConfig? _buildGeminiThinkingConfig(LlmConfig config) {
+    final raw = _normalizedReasoningEffort(config);
+    if (raw == null) return null;
+    return switch (raw.toLowerCase()) {
+      'none' => const gemini.ThinkingConfig(thinkingBudget: 0),
+      'minimal' => const gemini.ThinkingConfig(
+        thinkingLevel: gemini.ThinkingLevel.minimal,
+      ),
+      'low' => const gemini.ThinkingConfig(
+        thinkingLevel: gemini.ThinkingLevel.low,
+      ),
+      'medium' => const gemini.ThinkingConfig(
+        thinkingLevel: gemini.ThinkingLevel.medium,
+      ),
+      'high' || 'xhigh' || 'max' => const gemini.ThinkingConfig(
+        thinkingLevel: gemini.ThinkingLevel.high,
+      ),
+      _ => null,
+    };
+  }
+
+  static ollama.ThinkValue? _buildOllamaThinkValue(LlmConfig config) {
+    final raw = _normalizedReasoningEffort(config);
+    if (raw != null) {
+      return switch (raw.toLowerCase()) {
+        'none' => const ollama.ThinkValue.enabled(false),
+        'low' => const ollama.ThinkValue.level(ollama.ThinkLevel.low),
+        'medium' => const ollama.ThinkValue.level(ollama.ThinkLevel.medium),
+        'high' => const ollama.ThinkValue.level(ollama.ThinkLevel.high),
+        'max' => const ollama.ThinkValue.level(ollama.ThinkLevel.max),
+        _ => ollama.ThinkValue.string(raw),
+      };
+    }
+    if (config.thinking) {
+      return const ollama.ThinkValue.enabled(true);
+    }
+    return null;
+  }
+
   // ═══════════════════════════════════════════════════════════════
   // 1. OpenAI Adapter
   // ═══════════════════════════════════════════════════════════════
@@ -474,6 +566,9 @@ class LLMService {
         maxTokens: config.maxTokens > 0 ? config.maxTokens : null,
         topP: config.topP,
         seed: config.seed,
+        reasoningEffort: _parseOpenAiReasoningEffort(
+          _normalizedReasoningEffort(config),
+        ),
       ),
     );
 
@@ -516,8 +611,9 @@ class LLMService {
     final baseUrl = config.baseUrl.trim().isNotEmpty
         ? config.baseUrl
         : 'https://api.openai.com/v1';
+    final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'openai_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}';
+        'openai_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -533,6 +629,7 @@ class LLMService {
         httpClient: _OpenAiCompatiblePatchClient(
           _createHttpClient(),
           timeout: config.timeout,
+          customReasoningEffort: customEffort,
         ),
       ),
     );
@@ -554,8 +651,9 @@ class LLMService {
     final baseUrl = config.baseUrl.trim().isNotEmpty
         ? config.baseUrl
         : 'https://api.mistral.ai/v1';
+    final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'mistral_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}';
+        'mistral_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -571,6 +669,7 @@ class LLMService {
         httpClient: _MistralPatchClient(
           _createHttpClient(),
           timeout: config.timeout,
+          customReasoningEffort: customEffort,
         ),
       ),
     );
@@ -592,8 +691,9 @@ class LLMService {
     final baseUrl = config.baseUrl.trim().isNotEmpty
         ? config.baseUrl
         : 'https://api.openai.com/v1';
+    final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'openai_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}';
+        'openai_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -609,6 +709,7 @@ class LLMService {
         httpClient: _OpenAiCompatiblePatchClient(
           _createHttpClient(),
           timeout: config.timeout,
+          customReasoningEffort: customEffort,
         ),
       ),
     );
@@ -630,8 +731,9 @@ class LLMService {
     final baseUrl = config.baseUrl.trim().isNotEmpty
         ? config.baseUrl
         : 'https://api.mistral.ai/v1';
+    final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'mistral_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}';
+        'mistral_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -647,6 +749,7 @@ class LLMService {
         httpClient: _MistralPatchClient(
           _createHttpClient(),
           timeout: config.timeout,
+          customReasoningEffort: customEffort,
         ),
       ),
     );
@@ -690,6 +793,9 @@ class LLMService {
         maxTokens: config.maxTokens > 0 ? config.maxTokens : null,
         topP: config.topP,
         seed: config.seed,
+        reasoningEffort: _parseOpenAiReasoningEffort(
+          _normalizedReasoningEffort(config),
+        ),
       ),
     );
 
@@ -1007,6 +1113,8 @@ class LLMService {
         maxTokens: config.maxTokens > 0 ? config.maxTokens : 4096,
         topP: config.topP,
         topK: config.topK,
+        thinking: _buildAnthropicThinkingConfig(config),
+        outputConfig: _buildAnthropicOutputConfig(config),
       ),
     );
 
@@ -1181,6 +1289,8 @@ class LLMService {
         maxTokens: config.maxTokens > 0 ? config.maxTokens : 4096,
         topP: config.topP,
         topK: config.topK,
+        thinking: _buildAnthropicThinkingConfig(config),
+        outputConfig: _buildAnthropicOutputConfig(config),
       ),
     );
 
@@ -1370,6 +1480,7 @@ class LLMService {
           topP: config.topP,
           topK: config.topK,
           candidateCount: 1,
+          thinkingConfig: _buildGeminiThinkingConfig(config),
         ),
       ),
     );
@@ -1581,6 +1692,7 @@ class LLMService {
           topP: config.topP,
           topK: config.topK,
           candidateCount: 1,
+          thinkingConfig: _buildGeminiThinkingConfig(config),
         ),
       ),
     );
@@ -1829,6 +1941,7 @@ class LLMService {
         model: config.model,
         messages: ollamaMsgs,
         tools: ollamaTools.isNotEmpty ? ollamaTools : null,
+        think: _buildOllamaThinkValue(config),
         options: ollama.ModelOptions(
           temperature: config.temperature,
           numPredict: config.maxTokens > 0 ? config.maxTokens : null,
@@ -1910,6 +2023,7 @@ class LLMService {
         model: config.model,
         messages: ollamaMsgs,
         tools: ollamaTools.isNotEmpty ? ollamaTools : null,
+        think: _buildOllamaThinkValue(config),
         options: ollama.ModelOptions(
           temperature: config.temperature,
           numPredict: config.maxTokens > 0 ? config.maxTokens : null,
@@ -1978,11 +2092,13 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
   _OpenAiCompatiblePatchClient(
     this._inner, {
     this.isMistral = false,
-    this.timeout = const Duration(minutes: 10),
+    this.timeout = const Duration(seconds: 180),
+    this.customReasoningEffort,
   });
   final http.Client _inner;
   final bool isMistral;
   final Duration timeout;
+  final String? customReasoningEffort;
 
   static bool _sanitizeUsage(Map<String, dynamic> decoded) {
     bool changed = false;
@@ -2187,6 +2303,11 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
             decoded,
             isMistral: isMistral,
           );
+          if (customReasoningEffort != null &&
+              customReasoningEffort!.isNotEmpty &&
+              !patchedPayload.containsKey('reasoning_effort')) {
+            patchedPayload['reasoning_effort'] = customReasoningEffort;
+          }
           changed = true;
 
           if (changed) {
@@ -2298,5 +2419,6 @@ class _MistralPatchClient extends _OpenAiCompatiblePatchClient {
   _MistralPatchClient(
     super.inner, {
     super.timeout = const Duration(seconds: 180),
+    super.customReasoningEffort,
   }) : super(isMistral: true);
 }

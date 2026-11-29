@@ -1,3 +1,8 @@
+## 1.5.26
+
+* **Synchronized Suite Upgrade**:
+  * Aligned `dart_mcp_core` dependency to `^1.5.19` (`LlmConfig.reasoningEffort`) and `flutter_ui_mcp_core` dependency to `^1.5.23` (Reasoning Effort UI configuration).
+
 ## 1.5.25
 
 * **Upgrade `llamadart` to `^0.23.0` & Synchronized Suite Upgrade**:

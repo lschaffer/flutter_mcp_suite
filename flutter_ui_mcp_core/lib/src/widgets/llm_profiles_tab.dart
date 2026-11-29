@@ -46,6 +46,7 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
   final TextEditingController _timeoutSecondsCtrl = TextEditingController(
     text: '180',
   );
+  final TextEditingController _reasoningEffortCtrl = TextEditingController();
   final TextEditingController _maxToolOutputSizeCtrl = TextEditingController(
     text: '2560000',
   );
@@ -110,6 +111,7 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
     _maxToolCallsCtrl.dispose();
     _turnLimitCtrl.dispose();
     _timeoutSecondsCtrl.dispose();
+    _reasoningEffortCtrl.dispose();
     _maxToolOutputSizeCtrl.dispose();
     _tokenWarningThresholdCtrl.dispose();
     _topKCtrl.dispose();
@@ -134,6 +136,7 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       _maxToolCallsCtrl.text = '30';
       _turnLimitCtrl.text = '0';
       _timeoutSecondsCtrl.text = '180';
+      _reasoningEffortCtrl.clear();
       _maxToolOutputSizeCtrl.text = '2560000';
       _tokenWarningThresholdCtrl.text = '1500000';
       _topKCtrl.clear();
@@ -163,6 +166,7 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       _maxToolCallsCtrl.text = profile.maxToolCalls.toString();
       _turnLimitCtrl.text = profile.turnLimit.toString();
       _timeoutSecondsCtrl.text = profile.timeoutSeconds.toString();
+      _reasoningEffortCtrl.text = profile.reasoningEffort ?? '';
       _maxToolOutputSizeCtrl.text = profile.maxToolOutputSize.toString();
       _tokenWarningThresholdCtrl.text = profile.tokenWarningThreshold
           .toString();
@@ -252,6 +256,9 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       isSlm: _isSlm,
       isMultiModal: _isMultiModal,
       thinking: _thinking,
+      reasoningEffort: _reasoningEffortCtrl.text.trim().isEmpty
+          ? null
+          : _reasoningEffortCtrl.text.trim(),
       useNativeToolCall: _useNativeToolCall,
       useSafeToolCall: _useSafeToolCall,
       useStreaming: _useStreaming,
@@ -967,6 +974,7 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
                 maxToolCallsCtrl: _maxToolCallsCtrl,
                 turnLimitCtrl: _turnLimitCtrl,
                 timeoutSecondsCtrl: _timeoutSecondsCtrl,
+                reasoningEffortCtrl: _reasoningEffortCtrl,
               ),
             ],
           ),
