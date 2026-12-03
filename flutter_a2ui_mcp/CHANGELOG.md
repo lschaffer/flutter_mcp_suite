@@ -1,3 +1,9 @@
+## 1.2.8
+
+- **Upgrade A2UI Core Ecosystem (`a2ui_core ^0.10.0`, `a2ui_agent ^0.6.0`, `a2ui_flutter ^0.6.0`)**:
+  - Upgraded `a2ui_core` (`^0.9.0` → `^0.10.0`), `a2ui_agent` (`^0.5.0` → `^0.6.0`), and `a2ui_flutter` (`^0.5.0` → `^0.6.0`) across `flutter_a2ui_mcp`, its `example/`, and all `examples/a2ui/*` packages.
+  - Verified clean compatibility with `ExpressPromptGenerator`, `ExpressParser`, `MessageProcessor`, and all 12 package tests + example gallery analyzer checks.
+
 ## 1.2.7
 
 - **Synchronized Suite & Dependency Upgrade**:
