@@ -169,6 +169,20 @@ class LLMService {
     String? systemPrompt,
   ) => _buildOllamaChatMessages(messages, systemPrompt);
 
+  /// Sanitizes an OpenAI-compatible JSON message sequence for strict Jinja
+  /// chat templates (`llama.cpp` / Mistral / Qwen / Devstral): merges leading
+  /// system messages, converts mid-conversation system/orphan-tool messages into
+  /// `user` notices, and merges consecutive `user` or plain `assistant` turns
+  /// so roles strictly alternate `user ↔ assistant` while keeping valid
+  /// `assistant(tool_calls) → tool+` blocks intact. Visible for testing.
+  static List<Map<String, dynamic>> sanitizeOpenAiCompatibleMessages(
+    List<Map<String, dynamic>> messages, {
+    bool isMistral = false,
+  }) => _OpenAiCompatiblePatchClient._sanitizeMessagesList(
+    messages,
+    isMistral: isMistral,
+  );
+
   static String? _normalizedReasoningEffort(LlmConfig config) {
     final raw = config.reasoningEffort?.trim();
     if (raw == null || raw.isEmpty) return null;
@@ -2173,57 +2187,59 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
     return changed;
   }
 
-  Map<String, dynamic> _sanitizeOpenAiCompatibleChatRequest(
-    Map<String, dynamic> payload, {
+  static List<Map<String, dynamic>> _sanitizeMessagesList(
+    List<dynamic> rawMessages, {
     bool isMistral = false,
   }) {
-    final rawMessages = payload['messages'];
-    if (rawMessages is! List) return payload;
-
-    final sanitized = <dynamic>[];
-    bool changed = false;
+    final normalized = <Map<String, dynamic>>[];
+    final leadingSystemParts = <String>[];
+    bool seenNonSystem = false;
 
     for (final item in rawMessages) {
-      if (item is! Map) {
-        sanitized.add(item);
+      if (item is! Map) continue;
+      final msg = Map<String, dynamic>.from(item);
+      final role = (msg['role'] ?? '').toString();
+
+      if (role == 'system') {
+        final text = _extractTextContent(msg['content']).trim();
+        if (!seenNonSystem) {
+          if (text.isNotEmpty) leadingSystemParts.add(text);
+        } else if (text.isNotEmpty) {
+          normalized.add({'role': 'user', 'content': '[System Notice]: $text'});
+        }
         continue;
       }
 
-      final msg = Map<String, dynamic>.from(item);
-      final role = (msg['role'] ?? '').toString();
+      seenNonSystem = true;
 
       if (role == 'user' && isMistral) {
         final content = msg['content'];
         if (content is List) {
-          final patchedContent = content.map((part) {
+          msg['content'] = content.map((part) {
             if (part is! Map) return part;
             final partMap = Map<String, dynamic>.from(part);
             if (partMap['type'] == 'image_url') {
               final imageUrl = partMap['image_url'];
-              if (imageUrl is Map) {
-                final url = imageUrl['url'];
-                if (url is String) {
-                  partMap['image_url'] = url;
-                  changed = true;
-                }
+              if (imageUrl is Map && imageUrl['url'] is String) {
+                partMap['image_url'] = imageUrl['url'];
               }
             }
             return partMap;
           }).toList();
-          msg['content'] = patchedContent;
         }
       }
 
       if (role == 'tool') {
         final toolCallId = (msg['tool_call_id'] ?? '').toString().trim();
         Map<String, dynamic>? lastAssistant;
-        for (int k = sanitized.length - 1; k >= 0; k--) {
-          final s = sanitized[k];
-          if (s is Map && s['role']?.toString() == 'assistant') {
-            lastAssistant = s as Map<String, dynamic>;
+        for (int k = normalized.length - 1; k >= 0; k--) {
+          final s = normalized[k];
+          final r = s['role']?.toString();
+          if (r == 'assistant') {
+            lastAssistant = s;
             break;
           }
-          if (s is Map && s['role']?.toString() != 'tool') {
+          if (r != 'tool') {
             break;
           }
         }
@@ -2234,46 +2250,124 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
           if (toolCalls is List) {
             hasMatchingAssistantToolCall = toolCalls.any((tc) {
               if (tc is! Map) return false;
-              final tcMap = Map<String, dynamic>.from(tc);
-              return (tcMap['id'] ?? '').toString().trim() == toolCallId;
+              final tcId = (tc['id'] ?? '').toString().trim();
+              return toolCallId.isEmpty ? toolCalls.isNotEmpty : tcId == toolCallId;
             });
           }
         }
 
-        if (!hasMatchingAssistantToolCall && toolCallId.isNotEmpty) {
-          if (lastAssistant != null) {
-            final existingCalls = (lastAssistant['tool_calls'] as List?) ?? [];
-            lastAssistant['tool_calls'] = [
-              ...existingCalls,
-              {
-                'id': toolCallId,
-                'type': 'function',
-                'function': {'name': 'tool_$toolCallId', 'arguments': '{}'},
-              },
-            ];
-          } else {
-            sanitized.add({
-              'role': 'assistant',
-              'content': null,
-              'tool_calls': [
-                {
-                  'id': toolCallId,
-                  'type': 'function',
-                  'function': {'name': 'tool_$toolCallId', 'arguments': '{}'},
-                },
-              ],
-            });
-          }
-          changed = true;
+        if (!hasMatchingAssistantToolCall) {
+          // Orphan tool result (e.g. after compression or text-tool fallback):
+          // convert into a user notice so strict Jinja templates never crash.
+          final toolName = (msg['name'] ?? '').toString().trim();
+          final contentText = _extractTextContent(msg['content']);
+          final header = toolName.isNotEmpty
+              ? '[Tool Result: $toolName]'
+              : (toolCallId.isNotEmpty
+                    ? '[Tool Result ($toolCallId)]'
+                    : '[Tool Result]');
+          normalized.add({
+            'role': 'user',
+            'content': contentText.isNotEmpty
+                ? '$header\n$contentText'
+                : header,
+          });
+          continue;
         }
       }
 
-      sanitized.add(msg);
+      normalized.add(msg);
     }
 
-    if (changed) {
-      payload['messages'] = sanitized;
+    // Merge consecutive 'user' messages and consecutive plain 'assistant'
+    // messages (without tool_calls) to enforce strict user <-> assistant alternation.
+    final alternated = <Map<String, dynamic>>[];
+    if (leadingSystemParts.isNotEmpty) {
+      alternated.add({
+        'role': 'system',
+        'content': leadingSystemParts.join('\n\n'),
+      });
     }
+
+    bool hasToolCalls(Map<String, dynamic> m) {
+      final tc = m['tool_calls'];
+      return tc is List && tc.isNotEmpty;
+    }
+
+    for (final msg in normalized) {
+      final role = (msg['role'] ?? '').toString();
+      if (alternated.isNotEmpty) {
+        final prev = alternated.last;
+        final prevRole = (prev['role'] ?? '').toString();
+
+        if (role == 'user' && prevRole == 'user') {
+          prev['content'] = _mergeMessageContents(prev['content'], msg['content']);
+          continue;
+        }
+        if (role == 'assistant' &&
+            prevRole == 'assistant' &&
+            !hasToolCalls(prev) &&
+            !hasToolCalls(msg)) {
+          prev['content'] = _mergeMessageContents(prev['content'], msg['content']);
+          continue;
+        }
+      }
+      alternated.add(msg);
+    }
+
+    return alternated;
+  }
+
+  static String _extractTextContent(dynamic content) {
+    if (content == null) return '';
+    if (content is String) return content;
+    if (content is List) {
+      final buf = StringBuffer();
+      for (final p in content) {
+        if (p is Map && p['type'] == 'text' && p['text'] != null) {
+          if (buf.isNotEmpty) buf.write('\n');
+          buf.write(p['text'].toString());
+        } else if (p is String) {
+          if (buf.isNotEmpty) buf.write('\n');
+          buf.write(p);
+        }
+      }
+      return buf.toString();
+    }
+    return content.toString();
+  }
+
+  static dynamic _mergeMessageContents(dynamic a, dynamic b) {
+    if (a == null) return b ?? '';
+    if (b == null) return a;
+    if (a is List || b is List) {
+      List<dynamic> toParts(dynamic v) {
+        if (v is List) return List<dynamic>.from(v);
+        final s = v.toString();
+        if (s.isEmpty) return const [];
+        return [
+          {'type': 'text', 'text': s},
+        ];
+      }
+      return [...toParts(a), ...toParts(b)];
+    }
+    final sa = a.toString();
+    final sb = b.toString();
+    if (sa.trim().isEmpty) return sb;
+    if (sb.trim().isEmpty) return sa;
+    return '$sa\n\n$sb';
+  }
+
+  Map<String, dynamic> _sanitizeOpenAiCompatibleChatRequest(
+    Map<String, dynamic> payload, {
+    bool isMistral = false,
+  }) {
+    final rawMessages = payload['messages'];
+    if (rawMessages is! List) return payload;
+    payload['messages'] = _sanitizeMessagesList(
+      rawMessages,
+      isMistral: isMistral,
+    );
     return payload;
   }
 

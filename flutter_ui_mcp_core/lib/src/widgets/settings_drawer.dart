@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:universal_io/io.dart' show Platform;
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 import '../../playground_controller.dart';
 import 'remote_mcp_dialog.dart';
@@ -59,6 +60,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
   final _apiKeyCtrl = TextEditingController();
   final _baseUrlCtrl = TextEditingController();
   late final TextEditingController _systemPromptCtrl;
+  late final TextEditingController _terminalShellCtrl;
   late bool _chatMode;
 
   // Per-provider field cache — preserves model/apiKey/baseUrl when switching providers
@@ -78,6 +80,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
     super.initState();
     _systemPromptCtrl = TextEditingController(
       text: widget.controller.systemPrompt,
+    );
+    _terminalShellCtrl = TextEditingController(
+      text: widget.controller.terminalShell,
     );
     _chatMode = widget.controller.chatMode;
     widget.controller.addListener(_onControllerChange);
@@ -155,6 +160,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
     if (_systemPromptCtrl.text != widget.controller.systemPrompt) {
       _systemPromptCtrl.text = widget.controller.systemPrompt;
     }
+    if (_terminalShellCtrl.text != widget.controller.terminalShell) {
+      _terminalShellCtrl.text = widget.controller.terminalShell;
+    }
     _chatMode = widget.controller.chatMode;
   }
 
@@ -179,6 +187,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
       }
     }
     _systemPromptCtrl.dispose();
+    _terminalShellCtrl.dispose();
     _modelCtrl.dispose();
     _apiKeyCtrl.dispose();
     _baseUrlCtrl.dispose();
@@ -897,6 +906,79 @@ class _SettingsPanelState extends State<SettingsPanel> {
             ),
           ),
         ),
+        // Coding & Terminal Shell Card (desktop/native platforms)
+        if (!kIsWeb) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.terminal,
+                        color: theme.colorScheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Coding & Terminal Shell',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: _terminalShellCtrl,
+                    onChanged: (val) {
+                      if (val.trim().isNotEmpty) {
+                        widget.controller.updateTerminalShell(val);
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: 'Terminal Shell (terminal_exec)',
+                      hintText: TerminalExecTool.defaultShellForPlatform(
+                        operatingSystem: Platform.operatingSystem,
+                      ),
+                      helperText:
+                          'Select a preset or type a custom shell executable path',
+                      helperStyle: const TextStyle(
+                        fontSize: 10,
+                        color: Colors.grey,
+                      ),
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                      suffixIcon: PopupMenuButton<String>(
+                        tooltip: 'Select shell preset',
+                        icon: const Icon(Icons.arrow_drop_down),
+                        onSelected: (value) {
+                          _terminalShellCtrl.text = value;
+                          widget.controller.updateTerminalShell(value);
+                        },
+                        itemBuilder: (_) => [
+                          for (final preset
+                              in TerminalExecTool.shellPresetsForPlatform(
+                                operatingSystem: Platform.operatingSystem,
+                              ))
+                            PopupMenuItem<String>(
+                              value: preset,
+                              child: Text(preset),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         // Tools Selection Card (hidden in Direct Chat mode)
         if (!_chatMode) ...[
           const SizedBox(height: 12),
@@ -1122,6 +1204,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
           onPressed: () {
             widget.controller.systemPrompt = _systemPromptCtrl.text.trim();
             widget.controller.chatMode = _chatMode;
+            if (!kIsWeb && _terminalShellCtrl.text.trim().isNotEmpty) {
+              widget.controller.updateTerminalShell(_terminalShellCtrl.text);
+            }
             if (Navigator.of(context).canPop()) {
               Navigator.of(context).pop();
             }

@@ -25,8 +25,8 @@ dependencies:
   json_schema_builder: ^0.1.7
   image: ^4.8.0
   file_picker: ^13.4.1
-  url_launcher: ^6.3.1
-  material_ui: ^1.11.1
+  url_launcher: ^6.3.3
+  material_ui: ^1.12.0
   example_a2ui_weather:
     path: ../../examples/a2ui/example_a2ui_weather
   example_a2ui_smarthome:

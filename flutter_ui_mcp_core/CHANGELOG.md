@@ -1,3 +1,12 @@
+## 1.5.24
+
+* **GFM Markdown Tables in Word (`.docx`) & PDF Exports (`DocumentExportService`) & Terminal Shell UI**:
+  * Added shared GFM pipe-table parsing and status emoji normalization (`🟢`, `🔴`, `🟡`, `✅`, `❌`, `⚠️`, `ℹ️`) across Word (`.docx` `<w:tbl>` with `<w:tblHeader/>`, shading, borders, zebra striping, inline formatting, column alignments) and pure-Dart PDF (`pw.Table`) exports.
+  * Automatically switches `.docx` and PDF pages to Landscape A4 when any GFM table has ≥7 columns.
+  * Added configurable `DocumentExportService.defaultAuthor`, optional `author` parameters, and `DocumentExportService.customExportHandler` hook.
+  * Added `PlaygroundController.terminalShell` (`updateTerminalShell(...)`) and **Coding & Terminal Shell** selector (presets + custom path) in `SettingsPanel` (`settings_drawer.dart`) synced to `TerminalExecTool`.
+  * Upgraded `dart_mcp_core` (`^1.5.20`), `googleai_dart` (`^14.0.0`), and `material_ui` (`^1.12.0`).
+
 ## 1.5.23
 
 * **Reasoning Effort Settings UI (`LlmAdvancedSettingsForm`, `LlmProfilesTab`)**:

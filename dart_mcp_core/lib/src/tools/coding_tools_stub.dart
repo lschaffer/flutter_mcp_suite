@@ -26,6 +26,23 @@ class FsFindTool extends BaseCodingTool {
   }
 }
 
+class FsGrepTool extends BaseCodingTool {
+  FsGrepTool({super.workingDirectory});
+  @override
+  String get name => 'fs_grep';
+  @override
+  String get description => 'Search workspace files for text or regex patterns.';
+  @override
+  Map<String, dynamic> get inputSchema => {
+        'type': 'object',
+        'properties': {'pattern': {'type': 'string'}},
+      };
+  @override
+  Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
+    throw UnsupportedError('FsGrepTool is not supported on this platform.');
+  }
+}
+
 class FsReadFileTool extends BaseCodingTool {
   FsReadFileTool({super.workingDirectory});
   @override
@@ -81,7 +98,45 @@ class FsReplaceTextTool extends BaseCodingTool {
 }
 
 class TerminalExecTool extends BaseCodingTool {
-  TerminalExecTool({super.workingDirectory});
+  String? shell;
+  TerminalExecTool({super.workingDirectory, this.shell});
+
+  static const List<String> windowsShellPresets = [
+    'powershell',
+    'pwsh',
+    'cmd',
+    'git-bash',
+  ];
+
+  static const List<String> unixShellPresets = [
+    'bash',
+    'zsh',
+    'sh',
+  ];
+
+  static List<String> shellPresetsForPlatform({String? operatingSystem}) {
+    final os = (operatingSystem ?? 'linux').toLowerCase();
+    return os == 'windows' ? windowsShellPresets : unixShellPresets;
+  }
+
+  static String defaultShellForPlatform({String? operatingSystem}) {
+    final os = (operatingSystem ?? 'linux').toLowerCase();
+    return switch (os) {
+      'windows' => 'powershell',
+      'macos' => 'zsh',
+      _ => 'bash',
+    };
+  }
+
+  static ({String executable, List<String> arguments, String displayName})
+      resolveShellInvocation(
+    String command, {
+    String? shell,
+    String? operatingSystem,
+    bool Function(String path)? fileExists,
+  }) =>
+      throw UnsupportedError('TerminalExecTool is not supported on this platform.');
+
   @override
   String get name => 'terminal_exec';
   @override
@@ -188,8 +243,13 @@ class FsDeleteTool extends BaseCodingTool {
 /// Helper factory for creating standard coding tools for agents.
 class CodingTools {
   /// Instantiates all standard coding tools bound to [workingDirectory].
-  static List<McpLocalTool> createAll({String? workingDirectory}) => [
+  static List<McpLocalTool> createAll({
+    String? workingDirectory,
+    String? shell,
+  }) =>
+      [
         FsFindTool(workingDirectory: workingDirectory),
+        FsGrepTool(workingDirectory: workingDirectory),
         FsListDirTool(workingDirectory: workingDirectory),
         FsReadFileTool(workingDirectory: workingDirectory),
         FsWriteFileTool(workingDirectory: workingDirectory),
@@ -197,7 +257,7 @@ class CodingTools {
         FsCreateDirTool(workingDirectory: workingDirectory),
         FsMoveTool(workingDirectory: workingDirectory),
         FsDeleteTool(workingDirectory: workingDirectory),
-        TerminalExecTool(workingDirectory: workingDirectory),
+        TerminalExecTool(workingDirectory: workingDirectory, shell: shell),
         FetchWebTool(workingDirectory: workingDirectory),
       ];
 }

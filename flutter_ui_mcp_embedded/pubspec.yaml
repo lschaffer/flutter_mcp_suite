@@ -1,6 +1,6 @@
 name: flutter_ui_mcp_embedded
 description: "Pluggable on-device embedded LLM engine for Flutter MCP Suite using llamadart (llama.cpp / WebGPU / WASM)."
-version: 1.5.26
+version: 1.5.27
 homepage: https://github.com/lschaffer/flutter_mcp_suite
 repository: https://github.com/lschaffer/flutter_mcp_suite/tree/main/flutter_ui_mcp_embedded
 
@@ -19,9 +19,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  dart_mcp_core: ^1.5.19
-  flutter_ui_mcp_core: ^1.5.23
-  llamadart: ^0.23.0
+  dart_mcp_core: ^1.5.20
+  flutter_ui_mcp_core: ^1.5.24
+  llamadart: ^0.25.0
 
 dev_dependencies:
   flutter_test:

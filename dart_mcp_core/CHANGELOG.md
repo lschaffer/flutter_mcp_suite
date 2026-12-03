@@ -1,3 +1,13 @@
+## 1.5.20
+
+- **Pure-Dart `fs_grep` Tool, Configurable `TerminalExecTool` Shell, Stream Stall Timeout & Strict Jinja Sanitizer**:
+  - Added pure-Dart `FsGrepTool` (`fs_grep`, registered in `CodingTools.createAll`) supporting literal substring/regex search, `filePattern` globs, `caseSensitive`, `contextLines` (0–5), `maxResults`, binary detection, and build/VCS directory exclusions.
+  - Made `TerminalExecTool` and `CodingTools.createAll({workingDirectory, shell})` configurable with platform defaults (`powershell` on Windows, `zsh` on macOS, `bash` on Linux), presets (`powershell`, `pwsh`, `cmd`, `git-bash`, `bash`, `zsh`, `sh`), custom executable paths, and updated descriptions/environment notices referencing `fs_grep`.
+  - Added `McpAgentEngine.streamInterChunkTimeout` (`defaultStreamInterChunkTimeout = Duration(seconds: 45)`) to separate first-token timeout from mid-stream inter-chunk stall timeout while ignoring empty keep-alive chunks.
+  - Upgraded `_OpenAiCompatiblePatchClient` / `LLMService.sanitizeOpenAiCompatibleMessages` to enforce strict `user ↔ assistant` role alternation (`llama.cpp` / Mistral / Qwen Jinja compliance) by merging consecutive `user` or plain `assistant` messages and converting orphan `tool` results into `user` notices.
+  - Upgraded `googleai_dart` dependency constraint to `^14.0.0`.
+  - Added unit tests in `test/coding_tools_test.dart`, `test/stream_resilience_test.dart`, and `test/llm_system_messages_test.dart`.
+
 ## 1.5.19
 
 - **Configurable Reasoning Effort (`LlmConfig.reasoningEffort`) Across Providers**:

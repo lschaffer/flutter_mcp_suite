@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_ui_mcp_core/flutter_ui_mcp_core.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 
@@ -868,6 +869,34 @@ void main() {
 
       expect(find.byKey(const Key('custom-bg-text')), findsOneWidget);
       expect(find.text('Ready to assist'), findsNothing);
+    });
+
+    testWidgets('PlaygroundController terminalShell forwards shell to TerminalExecTool and renders selector in SettingsPanel', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final terminalTool = TerminalExecTool();
+      final controller = PlaygroundController(
+        storageDelegate: _TestStorageDelegate(),
+        customLocalTools: [terminalTool],
+      );
+
+      expect(controller.terminalShell, isNotEmpty);
+      expect(terminalTool.shell, controller.terminalShell);
+
+      await controller.updateTerminalShell('cmd');
+      expect(controller.terminalShell, 'cmd');
+      expect(terminalTool.shell, 'cmd');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsPanel(controller: controller),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Coding & Terminal Shell'), findsOneWidget);
+      expect(find.text('Terminal Shell (terminal_exec)'), findsOneWidget);
     });
   });
 }

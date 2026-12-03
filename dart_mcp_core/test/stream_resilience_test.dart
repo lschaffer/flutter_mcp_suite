@@ -304,5 +304,69 @@ void main() {
         expect(finalEvent.response, 'Non-stream success');
       },
     );
+
+    test(
+      'triggers inter-chunk stall timeout when stream stalls mid-sentence after emitting tokens (ignoring empty keep-alive chunks)',
+      () async {
+        int attempts = 0;
+        LLMService.embeddedStreamHandler = ({
+          required config,
+          required messages,
+          required tools,
+          systemPrompt,
+        }) async* {
+          attempts++;
+          if (attempts == 1) {
+            yield const LLMStreamChunk(textDelta: 'material_ui for ');
+            yield const LLMStreamChunk(textDelta: 'Adaptive');
+            // Empty keep-alive chunks must NOT reset the inter-chunk stall timer.
+            for (int k = 0; k < 5; k++) {
+              await Future<void>.delayed(const Duration(milliseconds: 60));
+              yield const LLMStreamChunk(textDelta: '');
+            }
+          } else {
+            yield const LLMStreamChunk(textDelta: 'Full recovered response');
+            yield const LLMStreamChunk(
+              textDelta: '',
+              isDone: true,
+              finalResponse: LLMResponse(text: 'Full recovered response'),
+            );
+          }
+        };
+
+        final engine = McpAgentEngine(
+          maxLlmRetries: 2,
+          llmRetryBaseDelay: Duration.zero,
+          streamInterChunkTimeout: const Duration(milliseconds: 150),
+        );
+
+        engine.setAgents([
+          Agent(
+            key: 'inter_chunk_stall_agent',
+            name: 'Inter-Chunk Stall Agent',
+            llmConfig: const LlmConfig(
+              provider: LlmProvider.embedded,
+              model: 'mock-model',
+              apiKey: '',
+              useStreaming: true,
+              timeoutSeconds: 180,
+            ),
+            prompts: [const SubPromptStep(text: 'Write guide')],
+          ),
+        ]);
+
+        final events = await engine.runAsync('inter_chunk_stall_agent').toList();
+
+        expect(attempts, 2);
+        final finalEvent = events.whereType<AgentFinalResultEvent>().single;
+        expect(finalEvent.response, 'Full recovered response');
+        expect(
+          events.whereType<AgentLogEvent>().any(
+            (e) => e.message.contains('retrying (attempt 2/3)'),
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }

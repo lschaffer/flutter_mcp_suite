@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:universal_io/io.dart' show Platform;
 import 'package:uuid/uuid.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 import 'src/models/skill_def.dart';
@@ -622,7 +623,15 @@ class PlaygroundController extends ChangeNotifier {
   /// Updates or replaces the local tools catalog and preserves enabled tools.
   void updateLocalTools(List<McpLocalTool> tools) {
     _localTools.clear();
-    _localTools.addAll(tools);
+    for (final tool in tools) {
+      if (tool is BaseCodingTool && _workspaceDirectory.isNotEmpty) {
+        tool.workingDirectory = _workspaceDirectory;
+      }
+      if (tool is TerminalExecTool) {
+        tool.shell = _terminalShell;
+      }
+      _localTools.add(tool);
+    }
     notifyListeners();
   }
 
@@ -718,7 +727,12 @@ class PlaygroundController extends ChangeNotifier {
     }
     // Register custom local tools (if any) passed via constructor
     if (customLocalTools != null) {
-      _localTools.addAll(customLocalTools);
+      for (final tool in customLocalTools) {
+        if (tool is TerminalExecTool) {
+          tool.shell = _terminalShell;
+        }
+        _localTools.add(tool);
+      }
     }
     _registerEmbeddedLlmHandlers();
     GenerateImageTool.imageGenConfigProvider = () => _imageGenConfig;
@@ -727,6 +741,7 @@ class PlaygroundController extends ChangeNotifier {
     _mcpManager.addListener(notifyListeners);
     _initAndLoad();
     _loadImageGenConfig();
+    _loadTerminalShell();
   }
 
   Future<void> _loadImageGenConfig() async {
@@ -755,6 +770,52 @@ class PlaygroundController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kImageGenConfig, jsonEncode(config.toJson()));
+    } catch (_) {}
+  }
+
+  static const _kTerminalShell = 'mcp_playground_terminal_shell';
+  String _terminalShell = TerminalExecTool.defaultShellForPlatform(
+    operatingSystem: kIsWeb ? 'linux' : Platform.operatingSystem,
+  );
+
+  /// Active terminal shell preset or executable path used by [TerminalExecTool]
+  /// (defaults to `'powershell'` on Windows, `'zsh'` on macOS, `'bash'` on Linux).
+  String get terminalShell => _terminalShell;
+
+  Future<void> _loadTerminalShell() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_kTerminalShell);
+      if (saved != null && saved.trim().isNotEmpty) {
+        _terminalShell = saved.trim();
+        for (final tool in _localTools) {
+          if (tool is TerminalExecTool) {
+            tool.shell = _terminalShell;
+          }
+        }
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// Updates and persists the shell used by [TerminalExecTool].
+  Future<void> updateTerminalShell(String shell) async {
+    final trimmed = shell.trim();
+    final effective = trimmed.isNotEmpty
+        ? trimmed
+        : TerminalExecTool.defaultShellForPlatform(
+            operatingSystem: kIsWeb ? 'linux' : Platform.operatingSystem,
+          );
+    _terminalShell = effective;
+    for (final tool in _localTools) {
+      if (tool is TerminalExecTool) {
+        tool.shell = effective;
+      }
+    }
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kTerminalShell, effective);
     } catch (_) {}
   }
 

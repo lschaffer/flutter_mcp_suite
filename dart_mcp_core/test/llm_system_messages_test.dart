@@ -197,5 +197,56 @@ void main() {
         expect(ollamaMsgs[i].role, isNot(equals(ollama.MessageRole.system)));
       }
     });
+
+    test('sanitizeOpenAiCompatibleMessages enforces strict role alternation for llama.cpp Jinja templates', () {
+      final rawMessages = <Map<String, dynamic>>[
+        {'role': 'system', 'content': 'System instruction'},
+        {'role': 'user', 'content': 'First user prompt'},
+        {'role': 'system', 'content': 'Mid summary notice'},
+        {'role': 'assistant', 'content': 'Partial thought'},
+        {'role': 'assistant', 'content': 'Follow-up thought'},
+        {
+          'role': 'assistant',
+          'content': '',
+          'tool_calls': [
+            {
+              'id': 'call_1',
+              'type': 'function',
+              'function': {'name': 'fs_find', 'arguments': '{}'},
+            },
+          ],
+        },
+        {'role': 'tool', 'tool_call_id': 'call_1', 'content': 'lib/main.dart'},
+        {'role': 'tool', 'tool_call_id': 'orphan_call', 'name': 'fs_read_file', 'content': 'orphan output'},
+        {'role': 'user', 'content': 'Next user question'},
+      ];
+
+      final sanitized = LLMService.sanitizeOpenAiCompatibleMessages(rawMessages);
+
+      // Expected strict sequence:
+      // 0: system
+      // 1: user ('First user prompt' merged with '[System Notice]: Mid summary notice')
+      // 2: assistant ('Partial thought' merged with 'Follow-up thought')
+      // 3: assistant (tool_calls: call_1)
+      // 4: tool (call_1)
+      // 5: user (converted orphan tool result merged with 'Next user question')
+      expect(sanitized.map((m) => m['role']).toList(), [
+        'system',
+        'user',
+        'assistant',
+        'assistant',
+        'tool',
+        'user',
+      ]);
+
+      expect(sanitized[1]['content'], contains('First user prompt'));
+      expect(sanitized[1]['content'], contains('[System Notice]: Mid summary notice'));
+      expect(sanitized[2]['content'], contains('Partial thought'));
+      expect(sanitized[2]['content'], contains('Follow-up thought'));
+      expect(sanitized[4]['tool_call_id'], 'call_1');
+      expect(sanitized[5]['content'], contains('[Tool Result: fs_read_file]'));
+      expect(sanitized[5]['content'], contains('orphan output'));
+      expect(sanitized[5]['content'], contains('Next user question'));
+    });
   });
 }

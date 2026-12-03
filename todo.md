@@ -158,3 +158,106 @@ In `ExportDocumentDialog`, `_isMobile` is `!kIsWeb && (Platform.isAndroid || Pla
   ```
 - [x] **(Optional) Pluggable Web HTTP Client / Proxy Hook**: Expose an optional `static http.Client Function()? httpClientFactory;` on `LLMService` so Web apps can plug in a same-origin `/llm-proxy` transport for providers that do not send `Access-Control-Allow-Origin` at all (e.g. Anthropic, DeepInfra, or custom enterprise gateways).
 - [x] **Unit Tests & Release**: Add a unit test verifying `_OpenAiCompatiblePatchClient` strips `X-Request-ID` / `x-request-id` before forwarding to `_inner`, run `dart test` / `dart analyze`, and bump `dart_mcp_core` version.
+
+---
+
+## 9. `flutter_ui_mcp_core` — Render GFM Markdown Tables in Word (`.docx`) & PDF Exports (`document_export_service.dart`)
+
+**File:** `flutter_ui_mcp_core/lib/src/services/document_export_service.dart` (lines 403–487 `_buildDocxDocumentXml`, lines 610–873 `generatePdfBytes`)
+
+### Root Cause
+1. Neither `_buildDocxDocumentXml` nor `generatePdfBytes` parses GitHub-Flavored Markdown (GFM) pipe tables (`| Header 1 | Header 2 |` followed by `|---|---|` and data rows). Every table line falls through into the plain paragraph branch, producing raw `| ... |` text in both Word and PDF exports.
+2. Wide tables (e.g. 8–10+ columns) need landscape page orientation in both Word (`<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>`) and PDF (`PdfPageFormat.a4.landscape`) to stay readable.
+3. Status emojis (`🟢`, `🔴`, `🟡`, `✅`, `❌`, `⚠️`) render as broken monochrome symbols in Word and get stripped in PDF's Latin-1 Type1 Helvetica font.
+
+### Required Fixes
+- [x] **Shared GFM Markdown Table Block Parser**: Detect consecutive pipe-delimited table blocks (header row + separator row `|---|:---:|---:|` with optional column alignment + data rows), supporting escaped pipes and missing leading/trailing pipes, while normalizing/replacing common status emojis (`🟢` → `[Online]` / `●`, `🔴` → `[Offline]`, etc. for PDF/DOCX legibility).
+- [x] **Word (`.docx`) Native `<w:tbl>` Rendering**:
+  - Emit valid OpenXML `<w:tbl>` with `<w:tblPr>` (full width `pct 5000`, subtle `#CBD5E1` single borders, cell padding `<w:tblCellMar>`), `<w:tblHeader/>` on the header row with `#EA580C` / `#F1F5F9` shading and bold text, zebra striping (`#F8FAFC`) on alternating data rows, column alignment (`left`/`center`/`right`), and inline bold/italic/code runs inside `<w:tc>`.
+  - Automatically switch `<w:pgSz>` to Landscape A4 when any table has ≥7 columns.
+- [x] **PDF (`package:pdf`) Native `pw.Table` Rendering**:
+  - Emit styled `pw.Table` with `pw.TableBorder.all(color: colorBorder, width: 0.5)`, shaded bold header row, alternating row tint, column alignments, and inline rich-text cells (`_buildPdfInlineRichText`) with smaller table font size (`8.5pt` / `7.5pt` for wide tables).
+  - Automatically switch `pw.MultiPage(pageFormat: PdfPageFormat.a4.landscape)` when any table has ≥7 columns.
+- [x] **Brand/Author Parameter & Optional Custom Export Hook**: Make author/footer branding configurable (instead of hardcoded `'TealKit Coder'`) and optionally allow host apps to hook or customize export behavior in `ChatBubble`.
+- [x] **Unit Tests & Release**: Add unit tests verifying `.docx` ZIP `word/document.xml` contains `<w:tbl>` / `<w:tr>` / `<w:tc>` (and zero raw `|---|` separator paragraphs) and `generatePdfBytes` renders tables cleanly without throwing; bump `flutter_ui_mcp_core` version.
+
+---
+
+## 10. `dart_mcp_core` — Add Pure-Dart `fs_grep` Built-In Coding Tool (`coding_tools.dart`)
+
+**File:** `dart_mcp_core/lib/src/tools/coding_tools.dart` (`CodingTools.createAll`, `TerminalExecTool`)
+
+### Root Cause
+1. On Windows, `TerminalExecTool` runs `cmd.exe /c` (line 511) — NOT PowerShell. Both `grep` and PowerShell's `Select-String` fail with *"is not recognized as an internal or external command"*.
+2. Small and mid-sized coding models repeatedly attempt to run `grep` or `Select-String` via `terminal_exec` because `CodingTools.createAll()` only provides `fs_find` (filename search) and has no built-in file content search tool.
+
+### Required Fixes
+- [x] **Implement `FsGrepTool` (`fs_grep`) in `coding_tools.dart`**:
+  - `ToolRiskLevel.read` (auto-approved with read tools).
+  - Parameters: `pattern` (required string), `directory` (optional relative subpath), `filePattern` (optional glob e.g. `"*.dart"`, `"*.ts"`), `isRegex` (bool, default `false`), `caseSensitive` (bool, default `false`), `contextLines` (int, default `0`, max `5`), `maxResults` (int, default `50`).
+  - Recursively scans workspace files skipping binary files (null-byte / extension check) and standard ignore dirs (`.git`, `.dart_tool`, `node_modules`, `bin`, `obj`, `build`, `.idea`, `.vscode`).
+  - Returns concise `relative/path.ext:lineNum: matching line` output (plus optional context lines and truncation notice).
+- [x] **Register in `CodingTools.createAll()`** alongside `FsFindTool`.
+- [x] **Update `TerminalExecTool` Windows notice (line 559)** to explicitly recommend `fs_grep` alongside `fs_read_file` and `fs_find`.
+- [x] **Unit Tests**: Add tests in `dart_mcp_core/test/` covering substring search, regex search, `filePattern` filtering, case sensitivity, `maxResults`, and binary/ignored-directory skipping.
+
+---
+
+## 11. `dart_mcp_core` — Mid-Stream Inter-Chunk Stall Timeout & Auto-Retry (`agents_engine.dart`)
+
+**File:** `dart_mcp_core/lib/src/agents/agents_engine.dart` (lines 1370–1440)
+
+### Root Cause
+1. On congested OpenAI-compatible gateways (e.g. Hetzner `z-ai/glm-5.3` / `glm-5.3-flash`), a stream can freeze mid-sentence (e.g. `material_ui for `) for 2+ minutes, then trickle 1 token (`Adaptive`) and freeze again.
+2. Because `stream.timeout(agent.llmConfig.timeout)` uses the full request timeout (e.g. `180s`–`600s`) and resets on every single chunk (even an empty SSE keep-alive frame), the automatic retry never triggers — whereas stopping and retrying on a fresh connection succeeds in seconds.
+
+### Required Fixes
+- [x] **Separate First-Token Timeout vs. Inter-Chunk Stall Timeout**:
+  - Keep full `agent.llmConfig.timeout` while waiting for the **first** meaningful delta (allows slow local prefill or reasoning warmup).
+  - Once streaming deltas have started arriving, enforce a tighter inter-chunk stall timeout (e.g. `min(agent.llmConfig.timeout, Duration(seconds: 45))`) so a mid-sentence freeze triggers `TimeoutException` and automatically retries on a fresh HTTP connection (`LLMService.clearCache()`).
+- [x] **Ignore Empty Keep-Alive Chunks**: Do not reset the stall timer on chunks where `textDelta`, reasoning delta, and tool-call deltas are all empty.
+- [x] **Unit Test**: Simulate a stream that emits 2 tokens and then stalls past the inter-chunk timeout, verifying automatic retry succeeds on attempt 2.
+
+---
+
+## 12. `dart_mcp_core` — Strict Jinja Role-Alternation Sanitizer for Local `llama.cpp` Models (`llm_service.dart`) *(Low Priority)*
+
+**File:** `dart_mcp_core/lib/src/llm/llm_service.dart` (OpenAI-compatible message builder)
+
+### Root Cause
+When running Devstral 2 / Mistral / Qwen 3.8 14B on Windows `llama.cpp` (`llama-server`), strict Jinja chat templates throw HTTP 500 immediately after a tool call (e.g. `fs_find`):
+> `Error: Jinja Exception: After the optional system message, conversation roles must alternate user and assistant roles except for tool calls and results. (status: 500)`
+
+This occurs whenever the outgoing OpenAI `messages` array contains consecutive `user` or `assistant` messages, or a `tool` role message whose preceding `assistant` message does not carry a matching `tool_calls` entry (e.g. after compression, retries, or text-tool fallback).
+
+### Required Fixes
+- [x] **Sanitize `messages` role sequence before sending to `openai_compatible`**:
+  - Ensure all `system` messages are merged at index 0 (already handled for Qwen3).
+  - Ensure every `tool` message is strictly preceded by an `assistant` message with a matching `tool_calls` id (otherwise convert orphan tool results into a `user` message `[Tool Result: <name>]\n<content>`).
+  - Merge any consecutive `user` messages or consecutive plain `assistant` messages so roles strictly alternate `user ↔ assistant` (with `assistant(tool_calls) → tool+` blocks intact).
+- [x] **Unit Test**: Verify strict role alternation on mixed history containing tool calls, orphan tool results, and compressed summary messages.
+
+---
+
+## 13. `dart_mcp_core` & `flutter_ui_mcp_core` — Configurable Terminal Shell (`terminal_exec`) & Coding Settings (Windows Default: PowerShell)
+
+**Files:**
+- `dart_mcp_core/lib/src/tools/coding_tools.dart` (`TerminalExecTool`, `CodingTools.createAll`)
+- `flutter_ui_mcp_core/lib/playground_controller.dart` & coding settings UI / storage
+
+### Motivation
+`TerminalExecTool` currently hardcodes `cmd.exe /c` on Windows and `/bin/sh -c` on Linux/macOS. On Windows, modern coding workflows and LLM-generated commands frequently expect PowerShell (`powershell.exe` / `pwsh`, e.g. `Select-String`, `Get-ChildItem`, pipe filters), while some users prefer `cmd.exe`, Git Bash, or `zsh`/`bash` on macOS/Linux.
+
+### Required Fixes
+- [x] **Configurable Shell in `TerminalExecTool` & `CodingTools.createAll` (`dart_mcp_core`)**:
+  - Add an optional `String? shell` (or `TerminalShellConfig`) parameter to `TerminalExecTool` and `CodingTools.createAll({String? workingDirectory, String? shell})`.
+  - **Platform Defaults**:
+    - **Windows**: default to **`powershell`** (`powershell.exe -NoProfile -NonInteractive -Command <cmd>`, with selectable presets `powershell`, `pwsh`, `cmd`, `git-bash`, or custom executable path).
+    - **Linux**: default to **`bash`** (`/bin/bash -lc` or `/bin/sh -c` fallback if `bash` is unavailable; presets `bash`, `sh`, `zsh`, or custom path).
+    - **macOS**: default to **`zsh`** (`/bin/zsh -lc` or `/bin/sh -c` fallback; presets `zsh`, `bash`, `sh`, or custom path).
+  - Include the active shell name in `TerminalExecTool.description` and in the Windows/OS environment error notice so the LLM generates commands matching the configured shell.
+- [x] **Coding Config & UI (`flutter_ui_mcp_core`)**:
+  - Add `terminalShell` (persisted per platform / coding settings, defaulting to `'powershell'` on Windows, `'bash'` on Linux, `'zsh'` on macOS) to the coding configuration model and `PlaygroundController`.
+  - Add a **Terminal Shell** selector (preset dropdown + optional custom path) inside the Coding Settings UI so users can switch shells without editing config files.
+  - Forward the configured shell when instantiating `CodingTools.createAll(workingDirectory: ..., shell: ...)`.
+- [x] **Unit Tests**: Test shell resolution & argument construction for Windows (`powershell`, `pwsh`, `cmd`), Linux (`bash`, `sh`), macOS (`zsh`, `bash`), and custom executable paths.

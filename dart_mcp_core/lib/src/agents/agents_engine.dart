@@ -459,11 +459,19 @@ class McpAgentEngine {
   /// Default base backoff delay before retrying a stalled or failed LLM call.
   static const Duration defaultLlmRetryBaseDelay = Duration(seconds: 2);
 
+  /// Default inter-chunk stall timeout once streaming has begun producing tokens
+  /// (tighter than the initial first-token timeout so mid-stream freezes fail fast).
+  static const Duration defaultStreamInterChunkTimeout = Duration(seconds: 45);
+
   /// Maximum retries per LLM turn on transient errors / timeouts / incomplete streams.
   final int maxLlmRetries;
 
   /// Base exponential backoff delay between LLM retries.
   final Duration llmRetryBaseDelay;
+
+  /// Optional override for the mid-stream inter-chunk stall timeout.
+  /// When `null`, defaults to `min(llmConfig.timeout, 45s)`.
+  final Duration? streamInterChunkTimeout;
 
   /// Event stream controller for reactive consumers.
   final StreamController<AgentEvent> _eventController =
@@ -487,11 +495,76 @@ class McpAgentEngine {
     this.maxToolIterations = defaultMaxToolIterations,
     this.maxLlmRetries = defaultMaxLlmRetries,
     this.llmRetryBaseDelay = defaultLlmRetryBaseDelay,
+    this.streamInterChunkTimeout,
     this.enableLogging = false,
     this.hooks = const [],
     this.contextCompressor,
     this.workflowMemoryStore,
   });
+
+  Stream<LLMStreamChunk> _withStallTimeout(
+    Stream<LLMStreamChunk> source, {
+    required Duration firstTokenTimeout,
+    required Duration interChunkTimeout,
+  }) {
+    late StreamController<LLMStreamChunk> controller;
+    StreamSubscription<LLMStreamChunk>? sub;
+    Timer? timer;
+
+    void resetTimer(Duration duration, {required bool isInterChunk}) {
+      timer?.cancel();
+      timer = Timer(duration, () {
+        final msg = isInterChunk
+            ? 'Agent stream stalled mid-generation for ${duration.inSeconds}s without new tokens.'
+            : 'Agent stream timed out after ${duration.inSeconds}s of inactivity.';
+        _log(msg);
+        if (!controller.isClosed) {
+          controller.addError(TimeoutException(msg, duration));
+          controller.close();
+        }
+        sub?.cancel();
+      });
+    }
+
+    controller = StreamController<LLMStreamChunk>(
+      onListen: () {
+        resetTimer(firstTokenTimeout, isInterChunk: false);
+        sub = source.listen(
+          (chunk) {
+            final isMeaningful = chunk.textDelta.isNotEmpty ||
+                (chunk.statusMessage != null && chunk.statusMessage!.isNotEmpty) ||
+                chunk.isDone;
+            if (isMeaningful) {
+              resetTimer(interChunkTimeout, isInterChunk: true);
+            }
+            if (!controller.isClosed) {
+              controller.add(chunk);
+            }
+          },
+          onError: (Object err, StackTrace st) {
+            timer?.cancel();
+            if (!controller.isClosed) {
+              controller.addError(err, st);
+            }
+          },
+          onDone: () {
+            timer?.cancel();
+            if (!controller.isClosed) {
+              controller.close();
+            }
+          },
+        );
+      },
+      onPause: () => sub?.pause(),
+      onResume: () => sub?.resume(),
+      onCancel: () {
+        timer?.cancel();
+        return sub?.cancel();
+      },
+    );
+
+    return controller.stream;
+  }
 
   static bool _isRetryableLlmError(Object error) {
     if (error is TimeoutException || error is IncompleteStreamException) {
@@ -1371,25 +1444,20 @@ class McpAgentEngine {
               if (agent.llmConfig.useStreaming || agent.llmConfig.isSlm) {
                 final textBuffer = StringBuffer();
                 LLMResponse? finalResponse;
-                final stream = LLMService.generateStream(
-                  config: agent.llmConfig,
-                  messages: requestMsgs,
-                  tools: mcpTools,
-                  systemPrompt: callSystemPrompt,
-                ).timeout(
-                  agent.llmConfig.timeout,
-                  onTimeout: (sink) {
-                    _log(
-                      'Agent stream timed out after ${agent.llmConfig.timeout.inSeconds}s of inactivity.',
-                    );
-                    sink.addError(
-                      TimeoutException(
-                        'Agent stream timed out after ${agent.llmConfig.timeout.inSeconds}s of inactivity.',
-                        agent.llmConfig.timeout,
-                      ),
-                    );
-                    sink.close();
-                  },
+                final configuredTimeout = agent.llmConfig.timeout;
+                final effectiveInterChunkTimeout = streamInterChunkTimeout ??
+                    (configuredTimeout < defaultStreamInterChunkTimeout
+                        ? configuredTimeout
+                        : defaultStreamInterChunkTimeout);
+                final stream = _withStallTimeout(
+                  LLMService.generateStream(
+                    config: agent.llmConfig,
+                    messages: requestMsgs,
+                    tools: mcpTools,
+                    systemPrompt: callSystemPrompt,
+                  ),
+                  firstTokenTimeout: configuredTimeout,
+                  interChunkTimeout: effectiveInterChunkTimeout,
                 );
                 await for (final chunk in stream) {
                   if (_cancelTokens[agentKey] == true) break;

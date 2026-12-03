@@ -178,6 +178,290 @@ class FsFindTool extends BaseCodingTool {
   }
 }
 
+/// Tool: `fs_grep` - Search workspace files for text or regex patterns (pure Dart).
+class FsGrepTool extends BaseCodingTool {
+  FsGrepTool({super.workingDirectory});
+
+  static const Set<String> _ignoreDirs = {
+    '.git',
+    '.dart_tool',
+    'node_modules',
+    'bin',
+    'obj',
+    'build',
+    '.idea',
+    '.vscode',
+  };
+
+  static const Set<String> _binaryExtensions = {
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.gif',
+    '.webp',
+    '.bmp',
+    '.ico',
+    '.pdf',
+    '.zip',
+    '.tar',
+    '.gz',
+    '.7z',
+    '.exe',
+    '.dll',
+    '.so',
+    '.dylib',
+    '.a',
+    '.o',
+    '.obj',
+    '.class',
+    '.jar',
+    '.pyc',
+    '.wasm',
+    '.gguf',
+    '.bin',
+    '.ttf',
+    '.otf',
+    '.woff',
+    '.woff2',
+    '.mp3',
+    '.mp4',
+    '.wav',
+    '.mov',
+    '.avi',
+    '.db',
+    '.sqlite',
+    '.sqlite3',
+  };
+
+  @override
+  String get name => 'fs_grep';
+
+  @override
+  String get description =>
+      'Pure-Dart text and regex search across workspace files (replaces grep / Select-String). '
+      'Skips binary files and build/VCS directories (.git, .dart_tool, node_modules, bin, obj, build).';
+
+  @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.read;
+
+  @override
+  Map<String, dynamic> get inputSchema => {
+        'type': 'object',
+        'properties': {
+          'pattern': {
+            'type': 'string',
+            'description': 'Substring or regular expression pattern to search for.',
+          },
+          'directory': {
+            'type': 'string',
+            'description':
+                'Optional relative subdirectory to restrict search. Defaults to workspace root.',
+          },
+          'filePattern': {
+            'type': 'string',
+            'description':
+                'Optional filename/path glob filter (e.g. "*.dart", "src/*.ts").',
+          },
+          'isRegex': {
+            'type': 'boolean',
+            'description':
+                'Interpret pattern as a regular expression. Defaults to false (literal substring).',
+          },
+          'caseSensitive': {
+            'type': 'boolean',
+            'description': 'Case-sensitive search. Defaults to false.',
+          },
+          'contextLines': {
+            'type': 'integer',
+            'description':
+                'Number of surrounding context lines before and after each match (0–5). Defaults to 0.',
+          },
+          'maxResults': {
+            'type': 'integer',
+            'description': 'Maximum number of matching lines to return. Defaults to 50.',
+          },
+        },
+        'required': ['pattern'],
+      };
+
+  @override
+  Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
+    final pattern = (arguments['pattern'] as String? ?? '');
+    if (pattern.isEmpty) {
+      return MCPToolResult(
+        isError: true,
+        content: [
+          MCPContent(type: 'text', text: 'Pattern cannot be empty.'),
+        ],
+      );
+    }
+
+    final subDir = arguments['directory'] as String?;
+    final filePattern = (arguments['filePattern'] as String?)?.trim();
+    final isRegex = (arguments['isRegex'] as bool?) ?? false;
+    final caseSensitive = (arguments['caseSensitive'] as bool?) ?? false;
+    final contextLines = ((arguments['contextLines'] as int?) ?? 0).clamp(0, 5);
+    final rawMax = (arguments['maxResults'] as int?) ?? 50;
+    final maxResults = rawMax <= 0 ? 50 : rawMax;
+
+    final targetDir = subDir != null && subDir.trim().isNotEmpty
+        ? resolvePath(subDir)
+        : workingDirectory;
+    final dir = Directory(targetDir);
+
+    if (!dir.existsSync()) {
+      return MCPToolResult(
+        isError: true,
+        content: [
+          MCPContent(
+            type: 'text',
+            text: 'Directory does not exist: $targetDir',
+          ),
+        ],
+      );
+    }
+
+    final RegExp searchReg;
+    try {
+      searchReg = RegExp(
+        isRegex ? pattern : RegExp.escape(pattern),
+        caseSensitive: caseSensitive,
+      );
+    } catch (e) {
+      return MCPToolResult(
+        isError: true,
+        content: [
+          MCPContent(type: 'text', text: 'Invalid regex pattern "$pattern": $e'),
+        ],
+      );
+    }
+
+    RegExp? fileGlobReg;
+    if (filePattern != null && filePattern.isNotEmpty) {
+      final normGlob = filePattern.replaceAll(r'\', '/');
+      final escaped = RegExp.escape(normGlob)
+          .replaceAll(r'\*', '.*')
+          .replaceAll(r'\?', '.');
+      fileGlobReg = RegExp('^$escaped\$', caseSensitive: false);
+    }
+
+    final outputLines = <String>[];
+    int matchCount = 0;
+    bool truncated = false;
+
+    try {
+      await for (final entity in dir
+          .list(recursive: true, followLinks: false)
+          .handleError((_) {})) {
+        if (entity is! File) continue;
+
+        final relative = p
+            .relative(entity.path, from: workingDirectory)
+            .replaceAll(r'\', '/');
+        final parts = relative.split('/');
+        if (parts.any((segment) => _ignoreDirs.contains(segment))) {
+          continue;
+        }
+
+        final basename = p.basename(entity.path);
+        if (fileGlobReg != null &&
+            !fileGlobReg.hasMatch(basename) &&
+            !fileGlobReg.hasMatch(relative)) {
+          continue;
+        }
+
+        final ext = p.extension(basename).toLowerCase();
+        if (_binaryExtensions.contains(ext)) continue;
+
+        List<int> headBytes;
+        try {
+          final bytes = entity.readAsBytesSync();
+          if (bytes.isEmpty) continue;
+          final probeLen = bytes.length < 1024 ? bytes.length : 1024;
+          bool isBinary = false;
+          for (int k = 0; k < probeLen; k++) {
+            if (bytes[k] == 0) {
+              isBinary = true;
+              break;
+            }
+          }
+          if (isBinary) continue;
+          headBytes = bytes;
+        } catch (_) {
+          continue;
+        }
+
+        String textContent;
+        try {
+          textContent = utf8.decode(headBytes);
+        } on FormatException {
+          try {
+            textContent = latin1.decode(headBytes);
+          } catch (_) {
+            textContent = utf8.decode(headBytes, allowMalformed: true);
+          }
+        }
+
+        final lines = const LineSplitter().convert(textContent);
+        final emittedLines = <int>{};
+
+        for (int lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+          if (!searchReg.hasMatch(lines[lineIdx])) continue;
+
+          matchCount++;
+          if (contextLines == 0) {
+            outputLines.add('$relative:${lineIdx + 1}: ${lines[lineIdx]}');
+          } else {
+            final start = (lineIdx - contextLines).clamp(0, lines.length - 1);
+            final end = (lineIdx + contextLines).clamp(0, lines.length - 1);
+            for (int c = start; c <= end; c++) {
+              if (!emittedLines.add(c)) continue;
+              final sep = c == lineIdx ? ':' : '-';
+              outputLines.add('$relative$sep${c + 1}$sep ${lines[c]}');
+            }
+          }
+
+          if (matchCount >= maxResults) {
+            truncated = true;
+            break;
+          }
+        }
+
+        if (truncated) break;
+      }
+
+      if (matchCount == 0) {
+        return MCPToolResult(
+          content: [
+            MCPContent(
+              type: 'text',
+              text: 'No matches found for "$pattern".',
+            ),
+          ],
+        );
+      }
+
+      final buf = StringBuffer(outputLines.join('\n'));
+      if (truncated) {
+        buf.write('\n\n[Truncated after $maxResults matches. Refine pattern or directory to see more.]');
+      }
+
+      return MCPToolResult(
+        content: [
+          MCPContent(type: 'text', text: buf.toString()),
+        ],
+      );
+    } catch (e) {
+      return MCPToolResult(
+        isError: true,
+        content: [
+          MCPContent(type: 'text', text: 'Error grepping workspace: $e'),
+        ],
+      );
+    }
+  }
+}
+
 /// Tool: `fs_read_file` - Read text content from a file with line numbers & pagination.
 class FsReadFileTool extends BaseCodingTool {
   FsReadFileTool({super.workingDirectory});
@@ -454,7 +738,169 @@ class FsReplaceTextTool extends BaseCodingTool {
 
 /// Tool: `terminal_exec` - Run CLI commands in the workspace (e.g. dotnet build, git diff, dart test).
 class TerminalExecTool extends BaseCodingTool {
-  TerminalExecTool({super.workingDirectory});
+  /// Optional configured shell (`'powershell'`, `'pwsh'`, `'cmd'`, `'git-bash'`,
+  /// `'bash'`, `'zsh'`, `'sh'`, or a custom executable path). When `null`,
+  /// defaults to `'powershell'` on Windows, `'zsh'` on macOS, and `'bash'` on Linux.
+  String? shell;
+
+  TerminalExecTool({super.workingDirectory, this.shell});
+
+  /// Selectable shell presets on Windows.
+  static const List<String> windowsShellPresets = [
+    'powershell',
+    'pwsh',
+    'cmd',
+    'git-bash',
+  ];
+
+  /// Selectable shell presets on macOS and Linux.
+  static const List<String> unixShellPresets = [
+    'bash',
+    'zsh',
+    'sh',
+  ];
+
+  /// Returns selectable shell presets for [operatingSystem] (defaults to current host OS).
+  static List<String> shellPresetsForPlatform({String? operatingSystem}) {
+    final os = (operatingSystem ?? Platform.operatingSystem).toLowerCase();
+    return os == 'windows' ? windowsShellPresets : unixShellPresets;
+  }
+
+  /// Returns the default shell preset name for [operatingSystem].
+  static String defaultShellForPlatform({String? operatingSystem}) {
+    final os = (operatingSystem ?? Platform.operatingSystem).toLowerCase();
+    return switch (os) {
+      'windows' => 'powershell',
+      'macos' => 'zsh',
+      _ => 'bash',
+    };
+  }
+
+  /// Resolves executable, argument list, and human-readable shell label for [command].
+  static ({String executable, List<String> arguments, String displayName})
+      resolveShellInvocation(
+    String command, {
+    String? shell,
+    String? operatingSystem,
+    bool Function(String path)? fileExists,
+  }) {
+    final os = (operatingSystem ?? Platform.operatingSystem).toLowerCase();
+    final isWin = os == 'windows';
+    final exists = fileExists ?? ((path) => File(path).existsSync());
+    final selected = (shell != null && shell.trim().isNotEmpty)
+        ? shell.trim()
+        : defaultShellForPlatform(operatingSystem: os);
+    final lower = selected.toLowerCase();
+
+    if (isWin) {
+      switch (lower) {
+        case 'powershell':
+        case 'powershell.exe':
+          return (
+            executable: 'powershell.exe',
+            arguments: ['-NoProfile', '-NonInteractive', '-Command', command],
+            displayName: 'powershell.exe',
+          );
+        case 'pwsh':
+        case 'pwsh.exe':
+          return (
+            executable: 'pwsh',
+            arguments: ['-NoProfile', '-NonInteractive', '-Command', command],
+            displayName: 'pwsh',
+          );
+        case 'cmd':
+        case 'cmd.exe':
+          return (
+            executable: 'cmd.exe',
+            arguments: ['/c', command],
+            displayName: 'cmd.exe',
+          );
+        case 'git-bash':
+        case 'gitbash':
+          const gitBashPaths = [
+            r'C:\Program Files\Git\bin\bash.exe',
+            r'C:\Program Files (x86)\Git\bin\bash.exe',
+          ];
+          String bashExe = 'bash.exe';
+          for (final candidate in gitBashPaths) {
+            if (exists(candidate)) {
+              bashExe = candidate;
+              break;
+            }
+          }
+          return (
+            executable: bashExe,
+            arguments: ['-lc', command],
+            displayName: 'git-bash',
+          );
+        default:
+          if (lower.endsWith('cmd.exe') || lower == 'cmd') {
+            return (
+              executable: selected,
+              arguments: ['/c', command],
+              displayName: selected,
+            );
+          }
+          if (lower.contains('powershell') || lower.contains('pwsh')) {
+            return (
+              executable: selected,
+              arguments: ['-NoProfile', '-NonInteractive', '-Command', command],
+              displayName: selected,
+            );
+          }
+          return (
+            executable: selected,
+            arguments: ['-c', command],
+            displayName: selected,
+          );
+      }
+    }
+
+    // macOS / Linux / POSIX
+    switch (lower) {
+      case 'zsh':
+      case '/bin/zsh':
+        if (exists('/bin/zsh')) {
+          return (
+            executable: '/bin/zsh',
+            arguments: ['-lc', command],
+            displayName: '/bin/zsh',
+          );
+        }
+        return (
+          executable: '/bin/sh',
+          arguments: ['-c', command],
+          displayName: '/bin/sh',
+        );
+      case 'bash':
+      case '/bin/bash':
+        if (exists('/bin/bash')) {
+          return (
+            executable: '/bin/bash',
+            arguments: ['-lc', command],
+            displayName: '/bin/bash',
+          );
+        }
+        return (
+          executable: '/bin/sh',
+          arguments: ['-c', command],
+          displayName: '/bin/sh',
+        );
+      case 'sh':
+      case '/bin/sh':
+        return (
+          executable: '/bin/sh',
+          arguments: ['-c', command],
+          displayName: '/bin/sh',
+        );
+      default:
+        return (
+          executable: selected,
+          arguments: ['-c', command],
+          displayName: selected,
+        );
+    }
+  }
 
   @override
   String get name => 'terminal_exec';
@@ -462,10 +908,11 @@ class TerminalExecTool extends BaseCodingTool {
   @override
   String get description {
     final os = Platform.operatingSystem;
+    final invocation = resolveShellInvocation('', shell: shell);
     final isWin = Platform.isWindows;
     final osNotice = isWin
-        ? ' Running on Windows (cmd.exe). IMPORTANT: Do NOT use Linux/POSIX commands ("head", "tail", "cat", "grep", "ls", "export") or bash pipelines. Use native CLI flags (e.g. "git log -n 20") or pure-Dart file tools (fs_read_file, fs_find).'
-        : ' Running on $os (POSIX /bin/sh).';
+        ? ' Running on Windows (${invocation.displayName}). Use commands compatible with ${invocation.displayName}, or pure-Dart tools (fs_grep, fs_read_file, fs_find) for searching/reading files.'
+        : ' Running on $os (${invocation.displayName}). Pure-Dart file tools (fs_grep, fs_read_file, fs_find) are also available.';
     return 'Execute a command line command in the terminal inside the workspace directory (e.g., "dotnet --version", "dotnet build", "git status", "dart test").$osNotice Returns stdout and stderr.';
   }
 
@@ -504,22 +951,13 @@ class TerminalExecTool extends BaseCodingTool {
     }
 
     try {
-      final String shell;
-      final List<String> shellArgs;
-
-      if (Platform.isWindows) {
-        shell = 'cmd.exe';
-        shellArgs = ['/c', command];
-      } else {
-        shell = '/bin/sh';
-        shellArgs = ['-c', command];
-      }
+      final invocation = resolveShellInvocation(command, shell: shell);
 
       final result = await Process.run(
-        shell,
-        shellArgs,
+        invocation.executable,
+        invocation.arguments,
         workingDirectory: workingDirectory,
-        runInShell: true,
+        runInShell: false,
       ).timeout(
         Duration(seconds: timeoutSec),
         onTimeout: () => ProcessResult(
@@ -553,10 +991,10 @@ class TerminalExecTool extends BaseCodingTool {
             errText.contains('is not recognized as an internal or external command');
         if (hasUnixPipe || hasNotRecognized) {
           buffer.writeln(
-            '\n[Windows Environment Notice]: The host OS is Windows (cmd.exe). '
-            'Linux utilities such as "head", "tail", "cat", "grep", or bash pipe chains are not available. '
-            'Please use Windows/CMD compatible commands, native CLI flags (e.g. "git log -n <count>", "git status --short"), '
-            'or pure-Dart tools (fs_read_file, fs_find).',
+            '\n[Windows Environment Notice]: The host OS is Windows (${invocation.displayName}). '
+            'Linux utilities such as "head", "tail", "cat", or "grep" may not be available. '
+            'Please use ${invocation.displayName}-compatible commands, native CLI flags (e.g. "git log -n <count>", "git status --short"), '
+            'or pure-Dart tools (fs_grep, fs_read_file, fs_find).',
           );
         }
       }
@@ -1093,9 +1531,15 @@ class FsDeleteTool extends BaseCodingTool {
 
 /// Helper factory for creating standard coding tools for agents.
 class CodingTools {
-  /// Instantiates all standard coding tools bound to [workingDirectory].
-  static List<McpLocalTool> createAll({String? workingDirectory}) => [
+  /// Instantiates all standard coding tools bound to [workingDirectory] and
+  /// optional [shell] for [TerminalExecTool].
+  static List<McpLocalTool> createAll({
+    String? workingDirectory,
+    String? shell,
+  }) =>
+      [
         FsFindTool(workingDirectory: workingDirectory),
+        FsGrepTool(workingDirectory: workingDirectory),
         FsListDirTool(workingDirectory: workingDirectory),
         FsReadFileTool(workingDirectory: workingDirectory),
         FsWriteFileTool(workingDirectory: workingDirectory),
@@ -1103,7 +1547,7 @@ class CodingTools {
         FsCreateDirTool(workingDirectory: workingDirectory),
         FsMoveTool(workingDirectory: workingDirectory),
         FsDeleteTool(workingDirectory: workingDirectory),
-        TerminalExecTool(workingDirectory: workingDirectory),
+        TerminalExecTool(workingDirectory: workingDirectory, shell: shell),
         FetchWebTool(workingDirectory: workingDirectory),
       ];
 }

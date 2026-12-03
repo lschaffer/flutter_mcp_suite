@@ -35,6 +35,18 @@ class DocumentExportService {
   /// Color accent used for export highlights (matches TealKit / ThiesCoder accent).
   static const Color accentOrange = Color(0xFFEA580C);
 
+  /// Configurable author / footer branding used in generated PDF and Word exports.
+  static String defaultAuthor = 'TealKit Coder';
+
+  /// Optional host hook invoked before the built-in export dialog.
+  /// If it returns `true`, the built-in [ExportDocumentDialog] is skipped.
+  static Future<bool> Function({
+    required BuildContext context,
+    required String markdownContent,
+    required String format,
+    String? workspaceDirectory,
+  })? customExportHandler;
+
   /// Checks whether [content] represents a structured plan or analysis suitable for export.
   static bool isExportableAnalysisOrPlan(String content, {String? mode}) {
     if (content.trim().length < 60) return false;
@@ -82,7 +94,19 @@ class DocumentExportService {
     required String markdownContent,
     required String format, // 'pdf', 'docx', 'md'
     String? workspaceDirectory,
+    String? author,
   }) async {
+    final handler = customExportHandler;
+    if (handler != null) {
+      final handled = await handler(
+        context: context,
+        markdownContent: markdownContent,
+        format: format,
+        workspaceDirectory: workspaceDirectory,
+      );
+      if (handled) return;
+    }
+
     final title = _extractDocumentTitle(markdownContent);
     final defaultDir = await _resolveDefaultDirectory(workspaceDirectory);
     if (!context.mounted) return;
@@ -95,6 +119,7 @@ class DocumentExportService {
         markdownContent: markdownContent,
         initialFormat: format,
         defaultDirectory: defaultDir,
+        author: author,
       ),
     );
 
@@ -256,7 +281,11 @@ class DocumentExportService {
   // ─────────────────────────────────────────────────────────────
 
   /// Generates a valid Microsoft Word (.docx) file from markdown using `archive`.
-  static Uint8List generateDocx({required String title, required String markdown}) {
+  static Uint8List generateDocx({
+    required String title,
+    required String markdown,
+    String? author,
+  }) {
     final archive = Archive();
 
     ArchiveFile createEntry(String name, String xmlContent) {
@@ -293,7 +322,11 @@ class DocumentExportService {
     archive.addFile(createEntry('word/styles.xml', stylesXml));
 
     // 5. word/document.xml
-    final docXml = _buildDocxDocumentXml(title, markdown);
+    final docXml = _buildDocxDocumentXml(
+      title,
+      markdown,
+      author: author ?? defaultAuthor,
+    );
     archive.addFile(createEntry('word/document.xml', docXml));
 
     // Encode to ZIP bytes
@@ -400,7 +433,224 @@ class DocumentExportService {
 </w:styles>''';
   }
 
-  static String _buildDocxDocumentXml(String title, String markdown) {
+  // ─────────────────────────────────────────────────────────────
+  // Shared GFM Markdown Table Block Parser & Emoji Normalizer
+  // ─────────────────────────────────────────────────────────────
+
+  static final RegExp _gfmSeparatorRowRegex = RegExp(
+    r'^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$',
+  );
+
+  /// Normalizes common Unicode status emojis into clear ASCII/text markers so
+  /// Word monochrome fonts and Latin-1 Type1 PDF fonts render them cleanly.
+  static String _normalizeStatusEmojis(String text) {
+    return text
+        .replaceAll('🟢', '[Online]')
+        .replaceAll('🔴', '[Offline]')
+        .replaceAll('🟡', '[Warning]')
+        .replaceAll('✅', '[OK]')
+        .replaceAll('❌', '[Fail]')
+        .replaceAll('⚠️', '[Warn]')
+        .replaceAll('⚠', '[Warn]')
+        .replaceAll('ℹ️', '[Info]')
+        .replaceAll('ℹ', '[Info]');
+  }
+
+  static List<String> _splitGfmTableRow(String line) {
+    var trimmed = line.trim();
+    if (trimmed.startsWith('|')) {
+      trimmed = trimmed.substring(1);
+    }
+    if (trimmed.endsWith('|') && !trimmed.endsWith(r'\|')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+
+    final cells = <String>[];
+    final current = StringBuffer();
+    for (int i = 0; i < trimmed.length; i++) {
+      if (trimmed[i] == r'\' && i + 1 < trimmed.length && trimmed[i + 1] == '|') {
+        current.write('|');
+        i++;
+      } else if (trimmed[i] == '|') {
+        cells.add(_normalizeStatusEmojis(current.toString().trim()));
+        current.clear();
+      } else {
+        current.write(trimmed[i]);
+      }
+    }
+    cells.add(_normalizeStatusEmojis(current.toString().trim()));
+    return cells;
+  }
+
+  static List<_TableColumnAlignment> _parseGfmAlignments(
+    String separatorLine,
+    int colCount,
+  ) {
+    final rawCells = _splitGfmTableRow(separatorLine);
+    return List<_TableColumnAlignment>.generate(colCount, (idx) {
+      if (idx >= rawCells.length) return _TableColumnAlignment.left;
+      final cell = rawCells[idx].trim();
+      final startsColon = cell.startsWith(':');
+      final endsColon = cell.endsWith(':');
+      if (startsColon && endsColon) return _TableColumnAlignment.center;
+      if (endsColon) return _TableColumnAlignment.right;
+      return _TableColumnAlignment.left;
+    });
+  }
+
+  static bool _looksLikeGfmTableRow(String line) {
+    final trimmed = line.trim();
+    return trimmed.contains('|');
+  }
+
+  /// Tries to parse a GFM pipe table starting at [startIndex] in [lines].
+  /// Returns `(table, nextIndex)` if valid, or `null`.
+  static ({_MarkdownTableBlock table, int nextIndex})? _tryParseGfmTable(
+    List<String> lines,
+    int startIndex,
+  ) {
+    if (startIndex + 1 >= lines.length) return null;
+    final headerLine = lines[startIndex].trim();
+    final sepLine = lines[startIndex + 1].trim();
+    if (!headerLine.contains('|') || !_gfmSeparatorRowRegex.hasMatch(sepLine)) {
+      return null;
+    }
+
+    final headers = _splitGfmTableRow(headerLine);
+    final sepCells = _splitGfmTableRow(sepLine);
+    if (headers.isEmpty || sepCells.isEmpty) return null;
+
+    final colCount = headers.length;
+    final alignments = _parseGfmAlignments(sepLine, colCount);
+    final rows = <List<String>>[];
+
+    int idx = startIndex + 2;
+    while (idx < lines.length) {
+      final candidate = lines[idx].trim();
+      if (candidate.isEmpty ||
+          candidate.startsWith('```') ||
+          !_looksLikeGfmTableRow(candidate)) {
+        break;
+      }
+      final parsedRow = _splitGfmTableRow(candidate);
+      final normalizedRow = List<String>.generate(
+        colCount,
+        (c) => c < parsedRow.length ? parsedRow[c] : '',
+      );
+      rows.add(normalizedRow);
+      idx++;
+    }
+
+    return (
+      table: _MarkdownTableBlock(
+        headers: headers,
+        alignments: alignments,
+        rows: rows,
+      ),
+      nextIndex: idx,
+    );
+  }
+
+  static int _maxGfmTableColumnCount(List<String> lines) {
+    int maxCols = 0;
+    bool inCode = false;
+    for (int i = 0; i < lines.length; i++) {
+      final t = lines[i].trim();
+      if (t.startsWith('```')) {
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) continue;
+      final parsed = _tryParseGfmTable(lines, i);
+      if (parsed != null) {
+        if (parsed.table.headers.length > maxCols) {
+          maxCols = parsed.table.headers.length;
+        }
+        i = parsed.nextIndex - 1;
+      }
+    }
+    return maxCols;
+  }
+
+  static void _appendDocxTableXml(
+    StringBuffer buf,
+    _MarkdownTableBlock table,
+  ) {
+    buf.writeln('    <w:tbl>');
+    buf.writeln('      <w:tblPr>');
+    buf.writeln('        <w:tblW w:w="5000" w:type="pct"/>');
+    buf.writeln('        <w:tblBorders>');
+    for (final edge in ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']) {
+      buf.writeln('          <w:$edge w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>');
+    }
+    buf.writeln('        </w:tblBorders>');
+    buf.writeln('        <w:tblCellMar>');
+    buf.writeln('          <w:top w:w="80" w:type="dxa"/>');
+    buf.writeln('          <w:left w:w="110" w:type="dxa"/>');
+    buf.writeln('          <w:bottom w:w="80" w:type="dxa"/>');
+    buf.writeln('          <w:right w:w="110" w:type="dxa"/>');
+    buf.writeln('        </w:tblCellMar>');
+    buf.writeln('      </w:tblPr>');
+
+    void writeRow(List<String> cells, {required bool isHeader, int rowIndex = 0}) {
+      buf.writeln('      <w:tr>');
+      if (isHeader) {
+        buf.writeln('        <w:trPr><w:tblHeader/></w:trPr>');
+      }
+      for (int c = 0; c < table.headers.length; c++) {
+        final cellText = c < cells.length ? cells[c] : '';
+        final align = c < table.alignments.length
+            ? switch (table.alignments[c]) {
+                _TableColumnAlignment.center => 'center',
+                _TableColumnAlignment.right => 'right',
+                _TableColumnAlignment.left => 'left',
+              }
+            : 'left';
+        final fill = isHeader
+            ? 'F1F5F9'
+            : (rowIndex.isOdd ? 'F8FAFC' : null);
+
+        buf.writeln('        <w:tc>');
+        if (fill != null) {
+          buf.writeln('          <w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="$fill"/></w:tcPr>');
+        }
+        buf.writeln('          <w:p>');
+        buf.writeln('            <w:pPr><w:spacing w:before="20" w:after="20"/><w:jc w:val="$align"/></w:pPr>');
+        if (isHeader) {
+          final tokens = _tokenizeMarkdownInline(cellText);
+          if (tokens.isEmpty) {
+            buf.writeln('            <w:r><w:rPr><w:b/><w:color w:val="0F172A"/></w:rPr><w:t xml:space="preserve">${_xmlEscape(cellText)}</w:t></w:r>');
+          } else {
+            for (final tok in tokens) {
+              buf.write('            <w:r><w:rPr><w:b/><w:color w:val="0F172A"/>');
+              if (tok.isItalic) buf.write('<w:i/>');
+              if (tok.isCode) {
+                buf.write('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>');
+              }
+              buf.writeln('</w:rPr><w:t xml:space="preserve">${_xmlEscape(tok.text)}</w:t></w:r>');
+            }
+          }
+        } else {
+          _appendFormattedDocxRuns(buf, cellText);
+        }
+        buf.writeln('          </w:p>');
+        buf.writeln('        </w:tc>');
+      }
+      buf.writeln('      </w:tr>');
+    }
+
+    writeRow(table.headers, isHeader: true);
+    for (int r = 0; r < table.rows.length; r++) {
+      writeRow(table.rows[r], isHeader: false, rowIndex: r);
+    }
+    buf.writeln('    </w:tbl>');
+  }
+
+  static String _buildDocxDocumentXml(
+    String title,
+    String markdown, {
+    String author = 'TealKit Coder',
+  }) {
     final buf = StringBuffer();
     buf.writeln('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>');
     buf.writeln('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"');
@@ -411,10 +661,16 @@ class DocumentExportService {
     // Title paragraph
     buf.writeln('    <w:p>');
     buf.writeln('      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>');
-    buf.writeln('      <w:r><w:t>${_xmlEscape(title)}</w:t></w:r>');
+    buf.writeln('      <w:r><w:t>${_xmlEscape(_normalizeStatusEmojis(title))}</w:t></w:r>');
     buf.writeln('    </w:p>');
+    if (author.trim().isNotEmpty) {
+      buf.writeln('    <w:p>');
+      buf.writeln('      <w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/></w:rPr><w:t>${_xmlEscape('Generated by ${author.trim()}')}</w:t></w:r>');
+      buf.writeln('    </w:p>');
+    }
 
-    final lines = markdown.split('\n');
+    final lines = markdown.replaceAll('\r', '').split('\n');
+    final useLandscape = _maxGfmTableColumnCount(lines) >= 7;
     bool inCodeBlock = false;
 
     for (int i = 0; i < lines.length; i++) {
@@ -436,32 +692,45 @@ class DocumentExportService {
 
       if (trimmed.isEmpty) continue;
 
+      final parsedTable = _tryParseGfmTable(lines, i);
+      if (parsedTable != null) {
+        _appendDocxTableXml(buf, parsedTable.table);
+        i = parsedTable.nextIndex - 1;
+        continue;
+      }
+
       if (trimmed.startsWith('# ')) {
-        final text = trimmed.substring(2).trim();
+        final text = _normalizeStatusEmojis(trimmed.substring(2).trim());
         buf.writeln('    <w:p>');
         buf.writeln('      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>');
         buf.writeln('      <w:r><w:t>${_xmlEscape(text)}</w:t></w:r>');
         buf.writeln('    </w:p>');
       } else if (trimmed.startsWith('## ')) {
-        final text = trimmed.substring(3).trim();
+        final text = _normalizeStatusEmojis(trimmed.substring(3).trim());
         buf.writeln('    <w:p>');
         buf.writeln('      <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>');
         buf.writeln('      <w:r><w:t>${_xmlEscape(text)}</w:t></w:r>');
         buf.writeln('    </w:p>');
       } else if (trimmed.startsWith('### ') || trimmed.startsWith('#### ')) {
-        final text = trimmed.replaceFirst(RegExp(r'^#+\s*'), '').trim();
+        final text = _normalizeStatusEmojis(
+          trimmed.replaceFirst(RegExp(r'^#+\s*'), '').trim(),
+        );
         buf.writeln('    <w:p>');
         buf.writeln('      <w:pPr><w:pStyle w:val="Heading3"/></w:pPr>');
         buf.writeln('      <w:r><w:t>${_xmlEscape(text)}</w:t></w:r>');
         buf.writeln('    </w:p>');
       } else if (RegExp(r'^[\*\-]\s+').hasMatch(trimmed)) {
-        final text = trimmed.replaceFirst(RegExp(r'^[\*\-]\s+'), '');
+        final text = _normalizeStatusEmojis(
+          trimmed.replaceFirst(RegExp(r'^[\*\-]\s+'), ''),
+        );
         buf.writeln('    <w:p>');
         buf.writeln('      <w:pPr><w:pStyle w:val="ListBullet"/></w:pPr>');
         _appendFormattedDocxRuns(buf, text);
         buf.writeln('    </w:p>');
       } else if (RegExp(r'^\d+\.\s+').hasMatch(trimmed)) {
-        final text = trimmed.replaceFirst(RegExp(r'^\d+\.\s+'), '');
+        final text = _normalizeStatusEmojis(
+          trimmed.replaceFirst(RegExp(r'^\d+\.\s+'), ''),
+        );
         final numMatch = RegExp(r'^(\d+)\.').firstMatch(trimmed);
         final numPrefix = numMatch != null ? '${numMatch.group(1)}. ' : '• ';
         buf.writeln('    <w:p>');
@@ -472,14 +741,19 @@ class DocumentExportService {
       } else {
         buf.writeln('    <w:p>');
         buf.writeln('      <w:pPr><w:pStyle w:val="Normal"/></w:pPr>');
-        _appendFormattedDocxRuns(buf, trimmed);
+        _appendFormattedDocxRuns(buf, _normalizeStatusEmojis(trimmed));
         buf.writeln('    </w:p>');
       }
     }
 
     buf.writeln('    <w:sectPr>');
-    buf.writeln('      <w:pgSz w:w="11906" w:h="16838"/>'); // A4 in dxa
-    buf.writeln('      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>');
+    if (useLandscape) {
+      buf.writeln('      <w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>');
+      buf.writeln('      <w:pgMar w:top="1080" w:right="720" w:bottom="1080" w:left="720"/>');
+    } else {
+      buf.writeln('      <w:pgSz w:w="11906" w:h="16838"/>'); // A4 in dxa
+      buf.writeln('      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>');
+    }
     buf.writeln('    </w:sectPr>');
     buf.writeln('  </w:body>');
     buf.writeln('</w:document>');
@@ -546,7 +820,7 @@ class DocumentExportService {
 
   /// Sanitizes Unicode text for standard PDF Type1 fonts (Latin-1 range).
   static String _sanitizePdfText(String input) {
-    final normalized = input
+    final normalized = _normalizeStatusEmojis(input)
         .replaceAll('\u2014', '--') // em-dash
         .replaceAll('\u2013', '-') // en-dash
         .replaceAll('\u2018', "'") // left single quote
@@ -580,12 +854,17 @@ class DocumentExportService {
     required pw.TextStyle boldStyle,
     required pw.TextStyle italicStyle,
     required pw.TextStyle codeStyle,
+    pw.TextAlign textAlign = pw.TextAlign.left,
   }) {
     final tokens = _tokenizeMarkdownInline(text);
     if (tokens.isEmpty) {
-      return pw.RichText(text: pw.TextSpan(text: _sanitizePdfText(text), style: baseStyle));
+      return pw.RichText(
+        textAlign: textAlign,
+        text: pw.TextSpan(text: _sanitizePdfText(text), style: baseStyle),
+      );
     }
     return pw.RichText(
+      textAlign: textAlign,
       text: pw.TextSpan(
         style: baseStyle,
         children: tokens.map((tok) {
@@ -610,10 +889,14 @@ class DocumentExportService {
   static Future<Uint8List> generatePdfBytes({
     required String title,
     required String markdown,
+    String? author,
   }) async {
+    final effectiveAuthor = (author != null && author.trim().isNotEmpty)
+        ? author.trim()
+        : defaultAuthor;
     final doc = pw.Document(
       title: _sanitizePdfText(title),
-      author: 'TealKit Coder',
+      author: _sanitizePdfText(effectiveAuthor),
     );
 
     final now = DateTime.now();
@@ -677,7 +960,37 @@ class DocumentExportService {
       ),
     );
 
-    final lines = markdown.split('\n');
+    final lines = markdown.replaceAll('\r', '').split('\n');
+    final maxTableCols = _maxGfmTableColumnCount(lines);
+    final useLandscape = maxTableCols >= 7;
+    final tableFontSize = useLandscape ? 7.5 : 8.5;
+    final tableHeaderBg = PdfColor.fromInt(0xFFF1F5F9);
+    final tableStripeBg = PdfColor.fromInt(0xFFF8FAFC);
+    final tableCellStyle = pw.TextStyle(
+      font: fontRegular,
+      fontSize: tableFontSize,
+      lineSpacing: 2.0,
+      color: colorSlate800,
+    );
+    final tableBoldStyle = pw.TextStyle(
+      font: fontBold,
+      fontSize: tableFontSize,
+      lineSpacing: 2.0,
+      color: colorSlate900,
+    );
+    final tableItalicStyle = pw.TextStyle(
+      font: fontItalic,
+      fontSize: tableFontSize,
+      lineSpacing: 2.0,
+      color: colorSlate800,
+    );
+    final tableCodeStyle = pw.TextStyle(
+      font: fontMono,
+      fontSize: tableFontSize - 0.5,
+      color: colorInlineCode,
+      background: pw.BoxDecoration(color: colorCodeBg),
+    );
+
     bool inCodeBlock = false;
     final codeBuf = StringBuffer();
 
@@ -704,8 +1017,8 @@ class DocumentExportService {
       );
     }
 
-    for (final rawLine in lines) {
-      final line = rawLine.replaceAll('\r', '');
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i];
       final trimmed = line.trim();
 
       if (trimmed.startsWith('```')) {
@@ -724,6 +1037,68 @@ class DocumentExportService {
       }
 
       if (trimmed.isEmpty) continue;
+
+      final parsedTable = _tryParseGfmTable(lines, i);
+      if (parsedTable != null) {
+        final tbl = parsedTable.table;
+        final tableRows = <pw.TableRow>[
+          pw.TableRow(
+            decoration: pw.BoxDecoration(color: tableHeaderBg),
+            children: List.generate(tbl.headers.length, (c) {
+              final align = switch (tbl.alignments[c]) {
+                _TableColumnAlignment.center => pw.TextAlign.center,
+                _TableColumnAlignment.right => pw.TextAlign.right,
+                _TableColumnAlignment.left => pw.TextAlign.left,
+              };
+              return pw.Padding(
+                padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 5),
+                child: _buildPdfInlineRichText(
+                  tbl.headers[c],
+                  baseStyle: tableBoldStyle,
+                  boldStyle: tableBoldStyle,
+                  italicStyle: tableItalicStyle,
+                  codeStyle: tableCodeStyle,
+                  textAlign: align,
+                ),
+              );
+            }),
+          ),
+          for (int r = 0; r < tbl.rows.length; r++)
+            pw.TableRow(
+              decoration: r.isOdd ? pw.BoxDecoration(color: tableStripeBg) : null,
+              children: List.generate(tbl.headers.length, (c) {
+                final align = switch (tbl.alignments[c]) {
+                  _TableColumnAlignment.center => pw.TextAlign.center,
+                  _TableColumnAlignment.right => pw.TextAlign.right,
+                  _TableColumnAlignment.left => pw.TextAlign.left,
+                };
+                return pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                  child: _buildPdfInlineRichText(
+                    tbl.rows[r][c],
+                    baseStyle: tableCellStyle,
+                    boldStyle: tableBoldStyle,
+                    italicStyle: tableItalicStyle,
+                    codeStyle: tableCodeStyle,
+                    textAlign: align,
+                  ),
+                );
+              }),
+            ),
+        ];
+        widgets.add(
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 6),
+            child: pw.Table(
+              border: pw.TableBorder.all(color: colorBorder, width: 0.5),
+              defaultVerticalAlignment: pw.TableCellVerticalAlignment.middle,
+              children: tableRows,
+            ),
+          ),
+        );
+        i = parsedTable.nextIndex - 1;
+        continue;
+      }
 
       if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed)) {
         widgets.add(
@@ -842,8 +1217,10 @@ class DocumentExportService {
 
     doc.addPage(
       pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.symmetric(horizontal: 42, vertical: 44),
+        pageFormat: useLandscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
+        margin: useLandscape
+            ? const pw.EdgeInsets.symmetric(horizontal: 24, vertical: 30)
+            : const pw.EdgeInsets.symmetric(horizontal: 42, vertical: 44),
         footer: (context) => pw.Container(
           alignment: pw.Alignment.centerRight,
           margin: const pw.EdgeInsets.only(top: 12),
@@ -855,7 +1232,7 @@ class DocumentExportService {
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             children: [
               pw.Text(
-                'Generated by TealKit Coder',
+                _sanitizePdfText('Generated by $effectiveAuthor'),
                 style: pw.TextStyle(font: fontRegular, fontSize: 8, color: colorSlate400),
               ),
               pw.Text(
@@ -873,6 +1250,20 @@ class DocumentExportService {
   }
 }
 
+enum _TableColumnAlignment { left, center, right }
+
+class _MarkdownTableBlock {
+  final List<String> headers;
+  final List<_TableColumnAlignment> alignments;
+  final List<List<String>> rows;
+
+  _MarkdownTableBlock({
+    required this.headers,
+    required this.alignments,
+    required this.rows,
+  });
+}
+
 class _InlineToken {
   final String text;
   final bool isBold;
@@ -888,6 +1279,7 @@ class ExportDocumentDialog extends StatefulWidget {
   final String markdownContent;
   final String initialFormat;
   final String defaultDirectory;
+  final String? author;
 
   const ExportDocumentDialog({
     super.key,
@@ -895,6 +1287,7 @@ class ExportDocumentDialog extends StatefulWidget {
     required this.markdownContent,
     required this.initialFormat,
     required this.defaultDirectory,
+    this.author,
   });
 
   @override
@@ -985,11 +1378,13 @@ class _ExportDocumentDialogState extends State<ExportDocumentDialog> {
         bytes = DocumentExportService.generateDocx(
           title: widget.initialTitle,
           markdown: widget.markdownContent,
+          author: widget.author,
         );
       } else if (_format == 'pdf') {
         bytes = await DocumentExportService.generatePdfBytes(
           title: widget.initialTitle,
           markdown: widget.markdownContent,
+          author: widget.author,
         );
       } else {
         bytes = Uint8List.fromList(utf8.encode(widget.markdownContent));

@@ -1,3 +1,9 @@
+## 1.5.24
+
+* **Synchronized Suite & Dependency Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.20`), `flutter_ui_mcp_core` (`^1.5.24`), `googleai_dart` (`^14.0.0`), and `material_ui` (`^1.12.0`).
+  * Brings `fs_grep`, configurable `terminal_exec` shell + UI selector, mid-stream stall timeout retry, strict Jinja role-alternation sanitization, and native GFM table rendering (with automatic landscape layout) in Word & PDF exports.
+
 ## 1.5.23
 
 * **Synchronized Suite Upgrade**:
