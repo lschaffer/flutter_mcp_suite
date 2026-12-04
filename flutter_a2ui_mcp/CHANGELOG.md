@@ -1,3 +1,8 @@
+## 1.2.9
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` dependency to `^1.5.21` (bounded `RetrieveMemoryTool`, single-turn `ContextCompressor` fix, oversized tool output trimming, and `EpisodicMemoryStore` retention limit) and `flutter_ui_mcp_core` dependency to `^1.5.25` (`RepaintBoundary` isolation, streaming notification throttling, and memoized `AgentInspector`).
+
 ## 1.2.8
 
 - **Upgrade A2UI Core Ecosystem (`a2ui_core ^0.10.0`, `a2ui_agent ^0.6.0`, `a2ui_flutter ^0.6.0`)**:

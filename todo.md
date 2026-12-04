@@ -261,3 +261,65 @@ This occurs whenever the outgoing OpenAI `messages` array contains consecutive `
   - Add a **Terminal Shell** selector (preset dropdown + optional custom path) inside the Coding Settings UI so users can switch shells without editing config files.
   - Forward the configured shell when instantiating `CodingTools.createAll(workingDirectory: ..., shell: ...)`.
 - [x] **Unit Tests**: Test shell resolution & argument construction for Windows (`powershell`, `pwsh`, `cmd`), Linux (`bash`, `sh`), macOS (`zsh`, `bash`), and custom executable paths.
+
+---
+
+## 14. `flutter_ui_mcp` & `flutter_ui_mcp_core` — Fix High GPU Usage (70–90% iGPU) & Excessive Rebuilds During Agent Thinking / Long Coding Sessions
+
+**Files:**
+- `flutter_ui_mcp/lib/flutter_ui_mcp_widget.dart` (`_buildConversationView`, `CircularProgressIndicator`, eager `ListView`)
+- `flutter_ui_mcp_core/lib/src/widgets/chat_bubble.dart` (`_TypingIndicator`)
+- `flutter_ui_mcp_core/lib/src/widgets/agent_inspector.dart` (`_AgentInspectorState.build`)
+- `flutter_ui_mcp_core/lib/playground_controller.dart` (streaming `notifyListeners()` frequency)
+
+### Root Causes Observed
+When running a coding task in Assistant Mode on Windows (even while simply waiting on a cloud/OpenAI-compatible LLM response with `"Agent is thinking and processing tool calls..."`), Task Manager reports **70–90% `GPU 0 - 3D`** usage on integrated GPUs:
+1. **Unisolated 60 FPS spinners (primary GPU killer):** `CircularProgressIndicator` in `flutter_ui_mcp_widget.dart` (~L2099) and `_TypingIndicator` (`AnimationController..repeat()`) in `chat_bubble.dart` (~L2088) have **no `RepaintBoundary`**. Because there are zero `RepaintBoundary` widgets anywhere in `flutter_ui_mcp` / `flutter_ui_mcp_core`, every 60 FPS frame of the 14×14px spinner invalidates and re-rasterizes the **entire desktop window** (chat history, Markdown/code blocks, and `AgentInspector`).
+2. **Eager `ListView` in `flutter_ui_mcp_widget.dart` (~L2062):** Uses `ListView(children: [for (final msg in _controller.messages) ChatBubble(...)])` instead of `ListView.builder`. In long coding sessions (200+ tool calls / 400+ messages), every state update eagerly rebuilds all `ChatBubble` widgets instead of only visible ones.
+3. **Unthrottled streaming rebuilds & `AgentInspector` full rescan:** Streaming SSE chunks call `notifyListeners()` without throttling, causing `AgentInspector` to re-iterate all messages and rebuild the full log list on every token.
+
+### Required Fixes
+- [x] **Isolate 60 FPS animations with `RepaintBoundary`:**
+  - Wrap the `CircularProgressIndicator` in `flutter_ui_mcp_widget.dart` (~L2096) in a `RepaintBoundary`.
+  - Wrap `_TypingIndicator` in `chat_bubble.dart` (~L2088) in a `RepaintBoundary`.
+  - Wrap the main conversation `ListView` container and `AgentInspector` sidebar in their own `RepaintBoundary` so repaints in one pane never invalidate the other.
+- [x] **Switch `flutter_ui_mcp_widget.dart` chat list to `ListView.builder`:**
+  - Replace `ListView(children: [for (final msg in _controller.messages) ...])` (~L2062) with `ListView.builder` (matching `McpChatView`) and wrap each `ChatBubble` item in a `RepaintBoundary` (or rely on `addRepaintBoundaries: true`, the `ListView.builder` default).
+- [x] **Throttle streaming `notifyListeners()` & optimize `AgentInspector`:**
+  - Debounce/throttle streaming text chunk notifications in `PlaygroundController` (e.g., max once every 60–100 ms, flushing immediately on tool call / completion).
+  - Avoid recomputing full token counts and rebuilding all `_LogEntry` items in `AgentInspector` on every frame/token when message count hasn't changed (or throttle inspector refreshes during streaming).
+- [ ] **Verify on Windows Desktop:** Confirm GPU usage during `"Agent is thinking and processing tool calls..."` drops from ~70–90% to <5% on Intel iGPU.
+
+---
+
+## 15. `dart_mcp_core` — Fix `RetrieveMemoryTool` Exponential Context Explosion, `ContextCompressor` No-Op Loop & Episodic Memory Retention Limit
+
+**Files:**
+- `dart_mcp_core/lib/src/context/retrieve_memory_tool.dart` (`RetrieveMemoryTool.execute`)
+- `dart_mcp_core/lib/src/context/context_compressor.dart` (`ContextCompressor.compress`, `EpisodicMemoryStore`)
+- `dart_mcp_core/lib/src/agents/agents_engine.dart` (compression event emission)
+
+### Root Causes Observed
+1. **Exponential memory snowball (`22.9M` tokens → HTTP `413 request_body_too_large`):**
+   - `RetrieveMemoryTool.execute()` dumps every raw message and full `m.toolResult.text` of up to `limit = 3` archives with **no size cap**.
+   - When the model calls `retrieve_memory`, the huge verbatim dump enters the conversation as a `tool` message, gets re-archived into the next `EpisodicMemoryEntry`, and subsequent `retrieve_memory` calls amplify it exponentially until the request body exceeds tens of MBs.
+2. **Repeated `0 turns archived` no-op spam (`116553 → 116553 tokens`):**
+   - In `ContextCompressor.compress()`, during a single user turn with a long tool-call chain, walking `splitIndex` backwards past `tool` and `assistant(toolCall)` messages can reach `userIdx + 1` and return `compressedTurnCount: 0`, yet `AgentsEngine` still emits the `[Context Compressed]` event on every tool call without reducing tokens.
+   - If a single giant `tool` result sits in `recentMessages`, compressing older turns barely reduces total tokens (`22924147 → 22890716`).
+3. **Unbounded episodic memory growth on disk / in memory:**
+   - `EpisodicMemoryStore` currently retains all archived entries indefinitely without a retention cap (e.g. max N files / entries).
+
+### Required Fixes
+- [x] **Cap `RetrieveMemoryTool` output & prevent recursive re-archiving (`retrieve_memory_tool.dart` & `context_compressor.dart`):**
+  - Enforce a strict character cap on `RetrieveMemoryTool.execute()` output (e.g. max `12,000`–`16,000` chars total, max `1,500` chars per individual `toolResult`, default `limit: 1` or `2`).
+  - When `ContextCompressor` archives `oldMessages` into `EpisodicMemoryStore`, strip or replace prior `retrieve_memory` tool results with a short placeholder (`[Previous retrieve_memory output omitted to prevent recursion]`) so archives never nest inside each other.
+- [x] **Fix `ContextCompressor` single-turn split & no-op guard (`context_compressor.dart` & `agents_engine.dart`):**
+  - Only emit `AgentContextCompressedEvent` when `compressedTurnCount > 0` and `compressedTokens < originalTokens`.
+  - Fix the single-turn `splitIndex` backward scan so it stops at the **nearest** valid `assistant(toolCall)` boundary rather than walking all the way back past every consecutive tool call to `userIdx + 1`.
+  - If `recentMessages` itself still exceeds `tokenThreshold` because of an oversized `tool` result, truncate the oversized `tool` result(s) in place (preserving head + tail) so the outgoing LLM request can never blow up to 413.
+- [x] **Retention limit for Episodic Memory files/entries (`EpisodicMemoryStore`):**
+  - Add configurable `maxArchives` / `maxMemoryFiles` (default `10`): whenever a new episodic memory archive is created and the count exceeds the limit, automatically delete the oldest archive entry/file(s) so disk and memory usage stay bounded.
+- [x] **Unit Tests:**
+  - Verify repeated `compress()` + `retrieve_memory` cycles stay strictly bounded (no exponential growth).
+  - Verify `compress()` on a single user turn with 20+ consecutive tool calls actually compresses older tool pairs instead of returning `0 turns archived`.
+  - Verify `EpisodicMemoryStore` prunes oldest entries/files once `maxArchives` (default `10`) is exceeded.

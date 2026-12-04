@@ -2113,39 +2113,41 @@ class _TypingIndicatorState extends State<_TypingIndicator>
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: List.generate(3, (index) {
-        return AnimatedBuilder(
-          animation: _animCtrl,
-          builder: (context, child) {
-            final delay = index * 0.2;
-            final progress = (_animCtrl.value - delay).clamp(0.0, 1.0);
-            final scale =
-                1.0 +
-                (progress < 0.5 ? progress * 2 : (1.0 - progress) * 2) * 0.4;
-            final opacity =
-                0.3 +
-                (progress < 0.5 ? progress * 2 : (1.0 - progress) * 2) * 0.7;
+    return RepaintBoundary(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(3, (index) {
+          return AnimatedBuilder(
+            animation: _animCtrl,
+            builder: (context, child) {
+              final delay = index * 0.2;
+              final progress = (_animCtrl.value - delay).clamp(0.0, 1.0);
+              final scale =
+                  1.0 +
+                  (progress < 0.5 ? progress * 2 : (1.0 - progress) * 2) * 0.4;
+              final opacity =
+                  0.3 +
+                  (progress < 0.5 ? progress * 2 : (1.0 - progress) * 2) * 0.7;
 
-            return Opacity(
-              opacity: opacity.clamp(0.3, 1.0),
-              child: Transform.scale(
-                scale: scale.clamp(1.0, 1.4),
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 2.0),
-                  width: 6,
-                  height: 6,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF7C3AED),
-                    shape: BoxShape.circle,
+              return Opacity(
+                opacity: opacity.clamp(0.3, 1.0),
+                child: Transform.scale(
+                  scale: scale.clamp(1.0, 1.4),
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 2.0),
+                    width: 6,
+                    height: 6,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF7C3AED),
+                      shape: BoxShape.circle,
+                    ),
                   ),
                 ),
-              ),
-            );
-          },
-        );
-      }),
+              );
+            },
+          );
+        }),
+      ),
     );
   }
 }

@@ -527,6 +527,12 @@ class PlaygroundController extends ChangeNotifier {
   final List<ChatContentPart> _pendingParts = [];
 
   EvalController? _evalController;
+
+  /// Minimum interval between consecutive `notifyListeners()` calls during streaming.
+  Duration streamNotifyThrottle = const Duration(milliseconds: 80);
+  Timer? _streamNotifyTimer;
+  DateTime? _lastStreamNotifyAt;
+  bool _hasPendingStreamNotify = false;
   // ────────────────────────────────────────────────────────────────
 
   SkillStorageAdapter? _skillStorage;
@@ -1995,10 +2001,14 @@ class PlaygroundController extends ChangeNotifier {
           llmConfig: activeLlmConfig,
           messages: processed,
         );
-        _log(
-          '[EpisodicMemory] Context auto-compressed. Preserved raw turns in episodic memory store.',
-        );
-        return compressionResult.compressedMessages;
+        if (compressionResult.compressedTurnCount > 0 &&
+            compressionResult.compressedTokens <
+                compressionResult.originalTokens) {
+          _log(
+            '[EpisodicMemory] Context auto-compressed (${compressionResult.originalTokens} -> ${compressionResult.compressedTokens} tokens).',
+          );
+          return compressionResult.compressedMessages;
+        }
       }
     }
 
@@ -2781,14 +2791,16 @@ class PlaygroundController extends ChangeNotifier {
                     _messages[idx] = streamMsg.copyWith(
                       content: textBuffer.toString(),
                     );
-                    notifyListeners();
+                    _notifyStreamingListeners();
                   }
                 }
                 if (chunk.isDone) {
                   finalResponse = chunk.finalResponse;
+                  _flushStreamingListeners();
                 }
               }
             } finally {
+              _cancelStreamingThrottle();
               _messages.removeWhere((m) => m.id == assistantId);
             }
 
@@ -3219,9 +3231,59 @@ class PlaygroundController extends ChangeNotifier {
     return completer.future;
   }
 
+  void _notifyStreamingListeners() {
+    if (_isDisposed) return;
+    final now = DateTime.now();
+    final elapsed = _lastStreamNotifyAt == null
+        ? streamNotifyThrottle
+        : now.difference(_lastStreamNotifyAt!);
+    if (elapsed >= streamNotifyThrottle) {
+      _streamNotifyTimer?.cancel();
+      _streamNotifyTimer = null;
+      _hasPendingStreamNotify = false;
+      _lastStreamNotifyAt = now;
+      notifyListeners();
+      return;
+    }
+
+    _hasPendingStreamNotify = true;
+    if (_streamNotifyTimer != null) return;
+    final remaining = streamNotifyThrottle - elapsed;
+    _streamNotifyTimer = Timer(remaining, () {
+      _streamNotifyTimer = null;
+      if (_isDisposed || !_hasPendingStreamNotify) return;
+      _hasPendingStreamNotify = false;
+      _lastStreamNotifyAt = DateTime.now();
+      notifyListeners();
+    });
+  }
+
+  void _flushStreamingListeners() {
+    _streamNotifyTimer?.cancel();
+    _streamNotifyTimer = null;
+    if (_hasPendingStreamNotify && !_isDisposed) {
+      _hasPendingStreamNotify = false;
+      _lastStreamNotifyAt = DateTime.now();
+      notifyListeners();
+    }
+  }
+
+  void _cancelStreamingThrottle() {
+    _streamNotifyTimer?.cancel();
+    _streamNotifyTimer = null;
+    _hasPendingStreamNotify = false;
+  }
+
+  @visibleForTesting
+  void debugNotifyStreamingListeners() => _notifyStreamingListeners();
+
+  @visibleForTesting
+  void debugFlushStreamingListeners() => _flushStreamingListeners();
+
   @override
   void dispose() {
     _isDisposed = true;
+    _cancelStreamingThrottle();
     _mcpManager.removeListener(notifyListeners);
     _mcpManager.disconnectAll();
     _mcpManager.dispose();

@@ -898,7 +898,94 @@ void main() {
       expect(find.text('Coding & Terminal Shell'), findsOneWidget);
       expect(find.text('Terminal Shell (terminal_exec)'), findsOneWidget);
     });
+
+    testWidgets('ChatBubble typing indicator and AgentInspector are isolated with RepaintBoundary', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = _GeneratingPlaygroundController(
+        storageDelegate: _TestStorageDelegate(),
+      );
+
+      final emptyAssistantMsg = ChatMessage(
+        id: 'typing_1',
+        content: '',
+        role: ChatRole.assistant,
+        timestamp: DateTime.now(),
+      );
+      controller.addMessage(emptyAssistantMsg);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                Expanded(
+                  child: ChatBubble(
+                    message: emptyAssistantMsg,
+                    controller: controller,
+                  ),
+                ),
+                SizedBox(
+                  width: 360,
+                  height: 600,
+                  child: AgentInspector(controller: controller),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: find.byType(AgentInspector),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(ChatBubble),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsWidgets,
+      );
+
+      controller.dispose();
+    });
+
+    test('PlaygroundController throttles rapid streaming listener notifications', () async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = PlaygroundController(
+        storageDelegate: _TestStorageDelegate(),
+      )..streamNotifyThrottle = const Duration(milliseconds: 80);
+
+      // Let constructor async init settle before counting streaming notifications
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      int notifyCount = 0;
+      controller.addListener(() => notifyCount++);
+
+      // Simulate 20 rapid streaming tokens within ~10ms
+      for (int i = 0; i < 20; i++) {
+        controller.debugNotifyStreamingListeners();
+      }
+      // First fires immediately, subsequent 19 coalesce into 1 scheduled timer
+      expect(notifyCount, equals(1));
+
+      await Future<void>.delayed(const Duration(milliseconds: 110));
+      expect(notifyCount, equals(2));
+
+      controller.dispose();
+    });
   });
+}
+
+class _GeneratingPlaygroundController extends PlaygroundController {
+  _GeneratingPlaygroundController({super.storageDelegate});
+
+  @override
+  bool get isGenerating => true;
 }
 
 class _TestStorageDelegate extends McpPlaygroundStorageDelegate {

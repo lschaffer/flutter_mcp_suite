@@ -1,3 +1,12 @@
+## 1.5.25
+
+* **RepaintBoundary Isolation, Streaming Notification Throttling & Inspector Caching**:
+  * Wrapped `_TypingIndicator` (`chat_bubble.dart`), `McpChatView`'s message container (`mcp_chat_view.dart`), and `AgentInspector` (`agent_inspector.dart`) in `RepaintBoundary` widgets so 60 FPS animations do not re-rasterize surrounding panes.
+  * Throttled streaming `notifyListeners()` bursts in `PlaygroundController` (`streamNotifyThrottle = 80ms`, flushing immediately on stream completion/cancellation and cancelling cleanly on `dispose()`), and guarded `_preprocessMessages` compression logging against no-op results.
+  * Added 250ms intra-message refresh throttling and memoized stats/`_LogEntry` caching in `_AgentInspectorState` to avoid scanning full conversation history on every streamed chunk.
+  * Upgraded `dart_mcp_core` dependency to `^1.5.21` (bounded `RetrieveMemoryTool`, single-turn `ContextCompressor` fix, oversized tool output trimming, and `EpisodicMemoryStore` retention cap).
+  * Added unit/widget tests in `test/phase2_ui_core_test.dart`.
+
 ## 1.5.24
 
 * **GFM Markdown Tables in Word (`.docx`) & PDF Exports (`DocumentExportService`) & Terminal Shell UI**:

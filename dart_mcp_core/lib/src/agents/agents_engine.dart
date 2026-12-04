@@ -1374,26 +1374,26 @@ class McpAgentEngine {
           final compressor = agent.contextCompressor ?? contextCompressor;
           if (compressor != null &&
               compressor.shouldCompress(messages, systemPrompt: effectiveSystem)) {
-            emit(AgentLogEvent(
-              'Context threshold reached (${compressor.estimateTokens(messages, systemPrompt: effectiveSystem)} tokens). Compressing conversation turns...',
-            ));
             final compression = await compressor.compress(
               messages: messages,
               llmConfig: agent.llmConfig,
               systemPrompt: effectiveSystem,
             );
-            messages.clear();
-            messages.addAll(compression.compressedMessages);
-            emit(AgentContextCompressedEvent(
-              originalTokens: compression.originalTokens,
-              compressedTokens: compression.compressedTokens,
-              summary: compression.summary,
-              compressedTurnCount: compression.compressedTurnCount,
-            ));
-            final compMsg =
-                'Context compressed from ${compression.originalTokens} to ${compression.compressedTokens} tokens (${compression.compressedTurnCount} turns summarized).';
-            emit(AgentLogEvent(compMsg));
-            onLog?.call(compMsg);
+            if (compression.compressedTurnCount > 0 &&
+                compression.compressedTokens < compression.originalTokens) {
+              messages.clear();
+              messages.addAll(compression.compressedMessages);
+              emit(AgentContextCompressedEvent(
+                originalTokens: compression.originalTokens,
+                compressedTokens: compression.compressedTokens,
+                summary: compression.summary,
+                compressedTurnCount: compression.compressedTurnCount,
+              ));
+              final compMsg =
+                  'Context compressed from ${compression.originalTokens} to ${compression.compressedTokens} tokens (${compression.compressedTurnCount} turns summarized).';
+              emit(AgentLogEvent(compMsg));
+              onLog?.call(compMsg);
+            }
           }
 
           final mcpTools = (!forceNoToolCalls && !step.isNoTools)

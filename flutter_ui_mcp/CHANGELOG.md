@@ -1,3 +1,11 @@
+## 1.5.25
+
+* **Lazy Conversation Rendering, `RepaintBoundary` GPU Isolation & Suite Upgrade**:
+  * Switched the main chat conversation list in `McpPlayground` (`flutter_ui_mcp_widget.dart`) from an eager `ListView(children: ...)` to lazy `ListView.builder` so long coding sessions only build visible message bubbles.
+  * Wrapped all active spinners (`CircularProgressIndicator` in status bar, loading view, tool discovery dialog, and prompt generator), the conversation pane container, and the `AgentInspector` sidebar in `RepaintBoundary` widgets to eliminate unnecessary full-window GPU repaints.
+  * Upgraded `dart_mcp_core` to `^1.5.21` and `flutter_ui_mcp_core` to `^1.5.25` (bounded episodic memory recall/retention, streaming `notifyListeners()` throttling, and memoized `AgentInspector`).
+  * Added widget test coverage in `test/flutter_ui_mcp_test.dart`.
+
 ## 1.5.24
 
 * **Synchronized Suite & Dependency Upgrade**:

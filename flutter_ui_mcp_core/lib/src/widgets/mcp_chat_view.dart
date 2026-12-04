@@ -236,6 +236,7 @@ class _McpChatViewState extends State<McpChatView> {
           if (index < messages.length) {
             final msg = messages[index];
             return ChatBubble(
+              key: ValueKey(msg.id),
               message: msg,
               controller: widget.controller,
             );
@@ -252,9 +253,11 @@ class _McpChatViewState extends State<McpChatView> {
     return Column(
       children: [
         Expanded(
-          child: Container(
-            decoration: bgDecoration,
-            child: body,
+          child: RepaintBoundary(
+            child: Container(
+              decoration: bgDecoration,
+              child: body,
+            ),
           ),
         ),
         if (widget.showInputBar)

@@ -774,7 +774,9 @@ class _McpPlaygroundState extends State<McpPlayground> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const CircularProgressIndicator(color: Color(0xFF00ACC1)),
+                const RepaintBoundary(
+                  child: CircularProgressIndicator(color: Color(0xFF00ACC1)),
+                ),
                 const SizedBox(width: 16),
                 Text(_l10n.get('discoveringAvailableTools')),
               ],
@@ -1790,11 +1792,13 @@ class _McpPlaygroundState extends State<McpPlayground> {
                         if (_getActiveLlmConfig().isConfigured)
                           IconButton(
                             icon: _isGeneratingSystemPrompt
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                                ? const RepaintBoundary(
+                                    child: SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
                                     ),
                                   )
                                 : const Icon(
@@ -2048,9 +2052,13 @@ class _McpPlaygroundState extends State<McpPlayground> {
         _controller.emptyChatBuilder;
 
     Widget conversationArea;
+    final messages = _controller.messages;
+    final pendingApproval = _controller.pendingToolApproval;
     if (_controller.isLoading) {
-      conversationArea = const Center(child: CircularProgressIndicator());
-    } else if (_controller.messages.isEmpty && _controller.pendingToolApproval == null) {
+      conversationArea = const Center(
+        child: RepaintBoundary(child: CircularProgressIndicator()),
+      );
+    } else if (messages.isEmpty && pendingApproval == null) {
       if (emptyBuilder != null) {
         conversationArea = emptyBuilder(context);
       } else if (!showEmpty) {
@@ -2059,18 +2067,25 @@ class _McpPlaygroundState extends State<McpPlayground> {
         conversationArea = _buildWelcomeWidget(theme);
       }
     } else {
-      conversationArea = ListView(
+      final totalCount = messages.length + (pendingApproval != null ? 1 : 0);
+      conversationArea = ListView.builder(
         controller: _scrollCtrl,
         padding: const EdgeInsets.only(bottom: 24),
-        children: [
-          for (final msg in _controller.messages)
-            ChatBubble(message: msg, controller: _controller),
-          if (_controller.pendingToolApproval != null)
-            PendingToolApprovalCard(
-              approval: _controller.pendingToolApproval!,
-              onDecision: _controller.respondToToolApproval,
-            ),
-        ],
+        itemCount: totalCount,
+        itemBuilder: (context, index) {
+          if (index < messages.length) {
+            final msg = messages[index];
+            return ChatBubble(
+              key: ValueKey(msg.id),
+              message: msg,
+              controller: _controller,
+            );
+          }
+          return PendingToolApprovalCard(
+            approval: pendingApproval!,
+            onDecision: _controller.respondToToolApproval,
+          );
+        },
       );
     }
 
@@ -2078,9 +2093,11 @@ class _McpPlaygroundState extends State<McpPlayground> {
       children: [
         // --- Main Conversation Area ---
         Expanded(
-          child: Container(
-            decoration: bgDecoration,
-            child: conversationArea,
+          child: RepaintBoundary(
+            child: Container(
+              decoration: bgDecoration,
+              child: conversationArea,
+            ),
           ),
         ),
 
@@ -2093,10 +2110,12 @@ class _McpPlaygroundState extends State<McpPlayground> {
             ),
             child: Row(
               children: [
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                const RepaintBoundary(
+                  child: SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -3093,9 +3112,12 @@ class _McpPlaygroundState extends State<McpPlayground> {
                           ),
                         ),
                         Expanded(
-                          child: AgentInspector(
-                            controller: _controller,
-                            onClose: () => setState(() => _inspectorVisible = false),
+                          child: RepaintBoundary(
+                            child: AgentInspector(
+                              controller: _controller,
+                              onClose: () =>
+                                  setState(() => _inspectorVisible = false),
+                            ),
                           ),
                         ),
                       ],

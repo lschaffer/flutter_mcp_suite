@@ -1,3 +1,8 @@
+## 1.5.28
+
+* **Synchronized Suite Upgrade**:
+  * Aligned `dart_mcp_core` dependency to `^1.5.21` (bounded `RetrieveMemoryTool`, single-turn `ContextCompressor` fix, oversized tool output trimming, and `EpisodicMemoryStore` retention limit) and `flutter_ui_mcp_core` dependency to `^1.5.25` (`RepaintBoundary` isolation, streaming notification throttling, and memoized `AgentInspector`).
+
 ## 1.5.27
 
 * **Upgrade `llamadart` to `^0.25.0` & Synchronized Suite Upgrade**:

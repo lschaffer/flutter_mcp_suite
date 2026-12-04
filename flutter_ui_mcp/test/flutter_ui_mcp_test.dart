@@ -133,4 +133,64 @@ void main() {
     expect(find.byType(McpChatInputBar), findsOneWidget);
     expect(find.text('Ready to assist'), findsOneWidget);
   });
+
+  testWidgets('McpPlayground uses ListView.builder and wraps AgentInspector in RepaintBoundary',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = PlaygroundController();
+    controller.loadMessages([
+      for (int i = 0; i < 120; i++)
+        ChatMessage(
+          id: 'msg_$i',
+          content: 'Long conversation message #$i',
+          role: i.isEven ? ChatRole.user : ChatRole.assistant,
+          timestamp: DateTime.now(),
+        ),
+    ]);
+
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    controller.isInspectorVisible = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: McpPlayground(
+          controller: controller,
+          disableConfigDialog: true,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
+
+    // Ensure conversation container and AgentInspector are isolated with RepaintBoundary
+    final listViewFinder = find.byType(ListView).first;
+    final listView = tester.widget<ListView>(listViewFinder);
+    expect(listView.childrenDelegate, isA<SliverChildBuilderDelegate>());
+    expect(
+      find.ancestor(
+        of: listViewFinder,
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsWidgets,
+    );
+
+    // Off-screen messages beyond the viewport should not all be eagerly built
+    final builtBubbles = tester.widgetList(find.byType(ChatBubble)).length;
+    expect(builtBubbles, greaterThan(0));
+    expect(builtBubbles, lessThan(40));
+
+    // AgentInspector sidebar is visible and isolated in a RepaintBoundary
+    expect(find.byType(AgentInspector), findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.byType(AgentInspector),
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsWidgets,
+    );
+  });
 }

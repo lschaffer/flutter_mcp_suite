@@ -1,3 +1,15 @@
+## 1.5.21
+
+- **Bounded `RetrieveMemoryTool`, `ContextCompressor` Single-Turn Fix & `EpisodicMemoryStore` Retention Cap**:
+  - **Strict `RetrieveMemoryTool` output limits (`retrieve_memory_tool.dart`)**: Added configurable bounds (`maxTotalChars: 14000`, `maxToolResultChars: 1500`, `maxMessageContentChars: 2000`, `defaultLimit: 2`, `maxLimit: 5`) and recursive `=== ARCHIVE [` detection so recalling archived turns cannot exponentially inflate context into HTTP 413 payloads.
+  - **Recursive archive stripping & single-turn split fix (`context_compressor.dart`, `agents_engine.dart`)**:
+    - Sanitizes prior `retrieve_memory` outputs with `[Previous retrieve_memory output omitted to prevent recursion]` before archiving or summarizing.
+    - Fixed single-turn `splitIndex` backward scan so it stops at the nearest valid `assistant(toolCall)` batch boundary rather than collapsing back to `userIdx + 1` on consecutive tool calls.
+    - Truncates oversized `ChatRole.tool` results (preserving head + tail) when `recentMessages` or non-splittable tool turns still exceed `tokenThreshold`.
+    - Guarded `AgentContextCompressedEvent` emission in `McpAgentEngine` so events are emitted only when compression reduced tokens (`compressedTurnCount > 0 && compressedTokens < originalTokens`).
+  - **Episodic Memory retention limit (`EpisodicMemoryStore`)**: Added configurable `maxArchives` (default `10`) and optional `onEntryEvicted` callback to automatically prune oldest archive entries on `addEntry` and `loadEntries`.
+  - Added regression tests in `test/context_compressor_test.dart`.
+
 ## 1.5.20
 
 - **Pure-Dart `fs_grep` Tool, Configurable `TerminalExecTool` Shell, Stream Stall Timeout & Strict Jinja Sanitizer**:

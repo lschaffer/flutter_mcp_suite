@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
@@ -21,10 +22,22 @@ class AgentInspector extends StatefulWidget {
 class _AgentInspectorState extends State<AgentInspector> {
   bool _logsAscending = true;
   DateTime? _logsClearedAt;
+  Timer? _refreshTimer;
+  int _lastMessageCount = -1;
+  bool _lastIsGenerating = false;
+
+  // Cached stats & log entries to avoid rescanning long conversations on every chunk/frame
+  String? _cacheKey;
+  int _cachedToolCallsCount = 0;
+  int _cachedSentCharsCount = 0;
+  int _cachedReceivedCharsCount = 0;
+  List<_LogEntry> _cachedEntries = const [];
 
   @override
   void initState() {
     super.initState();
+    _lastMessageCount = widget.controller.messages.length;
+    _lastIsGenerating = widget.controller.isGenerating;
     widget.controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted &&
@@ -40,6 +53,11 @@ class _AgentInspectorState extends State<AgentInspector> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
+      _refreshTimer?.cancel();
+      _refreshTimer = null;
+      _cacheKey = null;
+      _lastMessageCount = widget.controller.messages.length;
+      _lastIsGenerating = widget.controller.isGenerating;
       widget.controller.addListener(_onControllerChanged);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted &&
@@ -53,85 +71,65 @@ class _AgentInspectorState extends State<AgentInspector> {
 
   @override
   void dispose() {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
     widget.controller.removeListener(_onControllerChanged);
     super.dispose();
   }
 
   void _onControllerChanged() {
-    if (mounted) setState(() {});
-  }
-
-  String _formatTimestamp(DateTime dt) {
-    final hour = dt.hour.toString().padLeft(2, '0');
-    final min = dt.minute.toString().padLeft(2, '0');
-    final sec = dt.second.toString().padLeft(2, '0');
-    return '$hour:$min:$sec';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    final config = widget.controller.activeLlmConfig;
-    final messages = widget.controller.messages;
-    final priceInfo = widget.controller.activeModelPrice;
-    final isLoadingPrice = widget.controller.isLoadingPrice;
-    final isLocal = ModelPricingService.isLocalOrFree(config);
-
-    // Calculate stats
-    int toolCallsCount = 0;
-    int sentCharsCount = 0;
-    int receivedCharsCount = 0;
-
-    if (widget.controller.systemPrompt.isNotEmpty) {
-      sentCharsCount += widget.controller.systemPrompt.length;
+    if (!mounted) return;
+    final msgCount = widget.controller.messages.length;
+    final isGen = widget.controller.isGenerating;
+    if (msgCount != _lastMessageCount || isGen != _lastIsGenerating) {
+      _refreshTimer?.cancel();
+      _refreshTimer = null;
+      _lastMessageCount = msgCount;
+      _lastIsGenerating = isGen;
+      setState(() {});
+      return;
     }
 
-    for (final m in messages) {
-      if (m.type == MessageType.toolCall) {
+    // Throttle intra-message streaming chunk refreshes
+    _refreshTimer ??= Timer(const Duration(milliseconds: 250), () {
+      _refreshTimer = null;
+      if (mounted) setState(() {});
+    });
+  }
+
+  void _ensureStatsCache(List<ChatMessage> messages, String systemPrompt) {
+    final firstId = messages.isNotEmpty ? messages.first.id : '';
+    final lastId = messages.isNotEmpty ? messages.last.id : '';
+    final lastLen = messages.isNotEmpty ? messages.last.content.length : 0;
+    final clearedMs = _logsClearedAt?.microsecondsSinceEpoch ?? 0;
+    final key =
+        '${messages.length}:$firstId:$lastId:$lastLen:${systemPrompt.length}:$clearedMs';
+    if (key == _cacheKey) return;
+    _cacheKey = key;
+
+    int toolCallsCount = 0;
+    int sentCharsCount = systemPrompt.length;
+    int receivedCharsCount = 0;
+    final entries = <_LogEntry>[];
+
+    for (final msg in messages) {
+      if (msg.type == MessageType.toolCall) {
         toolCallsCount++;
       }
-      if (m.role == ChatRole.user) {
-        sentCharsCount += m.content.length;
-        if (m.attachments != null) {
-          for (final a in m.attachments!) {
-            final aSize = a.size ?? a.bytes?.length ?? 0;
-            sentCharsCount += aSize;
+      if (msg.role == ChatRole.user) {
+        sentCharsCount += msg.content.length;
+        if (msg.attachments != null) {
+          for (final a in msg.attachments!) {
+            sentCharsCount += a.size ?? a.bytes?.length ?? 0;
           }
         }
-      } else if (m.role == ChatRole.tool) {
-        sentCharsCount += m.content.length;
-      } else if (m.role == ChatRole.assistant) {
-        if (m.type != MessageType.toolCall) {
-          receivedCharsCount += m.content.length;
-        }
+      } else if (msg.role == ChatRole.tool) {
+        sentCharsCount += msg.content.length;
+      } else if (msg.role == ChatRole.assistant &&
+          msg.type != MessageType.toolCall) {
+        receivedCharsCount += msg.content.length;
       }
-    }
 
-    final estInputTokens = (sentCharsCount / 3.8).round();
-    final estOutputTokens = (receivedCharsCount / 3.8).round();
-    final estTotalTokens = estInputTokens + estOutputTokens;
-    final maxContext = (priceInfo?.contextWindow != null &&
-            priceInfo!.contextWindow! > 0)
-        ? priceInfo.contextWindow!
-        : (isLocal ? 131072 : 1048576);
-    final tokenProgress =
-        (estTotalTokens / maxContext.toDouble()).clamp(0.0, 1.0);
-    final isWarning = tokenProgress > 0.85;
-
-    double estCost = 0.0;
-    if (!isLocal &&
-        priceInfo != null &&
-        priceInfo.hasPricing &&
-        !priceInfo.isFree) {
-      estCost = (estInputTokens / 1000000.0) * priceInfo.inputPer1MUsd +
-          (estOutputTokens / 1000000.0) * priceInfo.outputPer1MUsd;
-    }
-
-    // Build log entries
-    final entries = <_LogEntry>[];
-    for (final msg in messages) {
       if (_logsClearedAt != null && !msg.timestamp.isAfter(_logsClearedAt!)) {
         continue;
       }
@@ -224,10 +222,63 @@ class _AgentInspectorState extends State<AgentInspector> {
       }
     }
 
-    final displayEntries = _logsAscending ? entries : entries.reversed.toList();
+    _cachedToolCallsCount = toolCallsCount;
+    _cachedSentCharsCount = sentCharsCount;
+    _cachedReceivedCharsCount = receivedCharsCount;
+    _cachedEntries = entries;
+  }
 
-    return Container(
-      color: theme.colorScheme.surface,
+  String _formatTimestamp(DateTime dt) {
+    final hour = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    final sec = dt.second.toString().padLeft(2, '0');
+    return '$hour:$min:$sec';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    final config = widget.controller.activeLlmConfig;
+    final messages = widget.controller.messages;
+    final priceInfo = widget.controller.activeModelPrice;
+    final isLoadingPrice = widget.controller.isLoadingPrice;
+    final isLocal = ModelPricingService.isLocalOrFree(config);
+
+    // Calculate stats & log entries using memoized cache
+    _ensureStatsCache(messages, widget.controller.systemPrompt);
+    final toolCallsCount = _cachedToolCallsCount;
+    final sentCharsCount = _cachedSentCharsCount;
+    final receivedCharsCount = _cachedReceivedCharsCount;
+
+    final estInputTokens = (sentCharsCount / 3.8).round();
+    final estOutputTokens = (receivedCharsCount / 3.8).round();
+    final estTotalTokens = estInputTokens + estOutputTokens;
+    final maxContext = (priceInfo?.contextWindow != null &&
+            priceInfo!.contextWindow! > 0)
+        ? priceInfo.contextWindow!
+        : (isLocal ? 131072 : 1048576);
+    final tokenProgress =
+        (estTotalTokens / maxContext.toDouble()).clamp(0.0, 1.0);
+    final isWarning = tokenProgress > 0.85;
+
+    double estCost = 0.0;
+    if (!isLocal &&
+        priceInfo != null &&
+        priceInfo.hasPricing &&
+        !priceInfo.isFree) {
+      estCost = (estInputTokens / 1000000.0) * priceInfo.inputPer1MUsd +
+          (estOutputTokens / 1000000.0) * priceInfo.outputPer1MUsd;
+    }
+
+    final displayEntries = _logsAscending
+        ? _cachedEntries
+        : _cachedEntries.reversed.toList();
+
+    return RepaintBoundary(
+      child: Container(
+        color: theme.colorScheme.surface,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -790,6 +841,7 @@ class _AgentInspectorState extends State<AgentInspector> {
           ),
         ],
       ),
+    ),
     );
   }
 }
