@@ -12,6 +12,7 @@ import 'package:dart_mcp_core/dart_mcp_core.dart';
 import '../../playground_controller.dart';
 import '../mcp_localizations.dart';
 import '../services/document_export_service.dart';
+import 'stepped_thinking_indicator.dart';
 
 class ChatBubble extends StatelessWidget {
   final ChatMessage message;
@@ -210,7 +211,7 @@ class ChatBubble extends StatelessWidget {
                         vertical: 8.0,
                         horizontal: 4.0,
                       ),
-                      child: _TypingIndicator(),
+                      child: SteppedTypingIndicator(),
                     )
                   else if (_isHtmlContent(contentToShow))
                     _buildTextContent(context, contentToShow, theme)
@@ -2080,73 +2081,6 @@ class ChatBubble extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _TypingIndicator extends StatefulWidget {
-  const _TypingIndicator();
-
-  @override
-  State<_TypingIndicator> createState() => _TypingIndicatorState();
-}
-
-class _TypingIndicatorState extends State<_TypingIndicator>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _animCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _animCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..repeat();
-  }
-
-  @override
-  void dispose() {
-    _animCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: List.generate(3, (index) {
-          return AnimatedBuilder(
-            animation: _animCtrl,
-            builder: (context, child) {
-              final delay = index * 0.2;
-              final progress = (_animCtrl.value - delay).clamp(0.0, 1.0);
-              final scale =
-                  1.0 +
-                  (progress < 0.5 ? progress * 2 : (1.0 - progress) * 2) * 0.4;
-              final opacity =
-                  0.3 +
-                  (progress < 0.5 ? progress * 2 : (1.0 - progress) * 2) * 0.7;
-
-              return Opacity(
-                opacity: opacity.clamp(0.3, 1.0),
-                child: Transform.scale(
-                  scale: scale.clamp(1.0, 1.4),
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 2.0),
-                    width: 6,
-                    height: 6,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF7C3AED),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ),
-              );
-            },
-          );
-        }),
       ),
     );
   }

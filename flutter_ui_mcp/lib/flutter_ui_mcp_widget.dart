@@ -2110,13 +2110,7 @@ class _McpPlaygroundState extends State<McpPlayground> {
             ),
             child: Row(
               children: [
-                const RepaintBoundary(
-                  child: SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ),
+                const SteppedThinkingSpinner(size: 14, strokeWidth: 2),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(

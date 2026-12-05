@@ -1,3 +1,8 @@
+## 1.2.10
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `flutter_ui_mcp_core` dependency to `^1.5.26` (`SteppedThinkingSpinner` / `SteppedTypingIndicator` ~3.3 FPS indicators replacing 60 FPS thinking spinners).
+
 ## 1.2.9
 
 - **Synchronized Suite Upgrade**:

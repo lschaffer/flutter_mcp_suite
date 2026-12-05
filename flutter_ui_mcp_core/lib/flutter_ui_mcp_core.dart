@@ -57,6 +57,7 @@ export 'src/services/tool_permission_service.dart';
 export 'src/widgets/pending_tool_approval_card.dart';
 export 'src/widgets/mcp_chat_input_bar.dart';
 export 'src/widgets/mcp_chat_view.dart';
+export 'src/widgets/stepped_thinking_indicator.dart';
 export 'src/utils/mcp_dialog_helpers.dart';
 
 /// Localizations delegate for [material_ui] widgets supporting 79+ languages.

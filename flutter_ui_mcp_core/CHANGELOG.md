@@ -1,3 +1,10 @@
+## 1.5.26
+
+* **Low-FPS Stepped Thinking & Typing Indicators (`SteppedThinkingSpinner`, `SteppedTypingIndicator`)**:
+  * Added `SteppedThinkingSpinner` and `SteppedTypingIndicator` in `src/widgets/stepped_thinking_indicator.dart` driven by `Timer.periodic(Duration(milliseconds: 300))` (~3.3 FPS) inside `RepaintBoundary` instead of 60 FPS `AnimationController..repeat()` / `CircularProgressIndicator`.
+  * Replaced `_TypingIndicator` in `ChatBubble` (`chat_bubble.dart`) with `SteppedTypingIndicator` to cut Windows ANGLE D3D11 full-screen swapchain compositing frequency by ~20x during idle LLM waits.
+  * Added widget tests in `test/phase2_ui_core_test.dart`.
+
 ## 1.5.25
 
 * **RepaintBoundary Isolation, Streaming Notification Throttling & Inspector Caching**:

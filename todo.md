@@ -288,7 +288,10 @@ When running a coding task in Assistant Mode on Windows (even while simply waiti
 - [x] **Throttle streaming `notifyListeners()` & optimize `AgentInspector`:**
   - Debounce/throttle streaming text chunk notifications in `PlaygroundController` (e.g., max once every 60–100 ms, flushing immediately on tool call / completion).
   - Avoid recomputing full token counts and rebuilding all `_LogEntry` items in `AgentInspector` on every frame/token when message count hasn't changed (or throttle inspector refreshes during streaming).
-- [ ] **Verify on Windows Desktop:** Confirm GPU usage during `"Agent is thinking and processing tool calls..."` drops from ~70–90% to <5% on Intel iGPU.
+- [x] **Replace 60 FPS thinking spinners with low-FPS (~3 FPS) stepped indicator (Windows ANGLE D3D11 GPU fix):**
+  - *Follow-up measurement:* After the fixes above, CPU dropped to **0%**, but `GPU 0 - 3D` (Intel UHD 620) remained at **~56%** while `"Agent is thinking and processing tool calls..."` because Flutter Windows (ANGLE D3D11) composites and presents the **entire full-screen framebuffer** on every frame scheduled by a 60 FPS `CircularProgressIndicator` / `AnimationController..repeat()`.
+  - Replace the 60 FPS `CircularProgressIndicator` in `flutter_ui_mcp_widget.dart` (~L2117) and 60 FPS `_TypingIndicator` in `chat_bubble.dart` (~L2088) with a lightweight `Timer.periodic(Duration(milliseconds: 300))` (~3 FPS) stepped indicator (e.g., stepped rotating arc/icon or cycling `·` `··` `···` dots), cutting full-screen GPU swapchain presents by ~20×.
+- [ ] **Verify on Windows Desktop:** Confirm GPU usage during `"Agent is thinking and processing tool calls..."` drops from ~56% to <5% on Intel iGPU.
 
 ---
 

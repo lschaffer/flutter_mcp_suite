@@ -1,3 +1,10 @@
+## 1.5.26
+
+* **Low-FPS Thinking Spinner for Windows iGPU Reduction**:
+  * Replaced the 60 FPS `CircularProgressIndicator` in `McpPlayground`'s active generation status bar (`flutter_ui_mcp_widget.dart`) with `SteppedThinkingSpinner` (~3.3 FPS `Timer.periodic` inside `RepaintBoundary`) from `flutter_ui_mcp_core`.
+  * Upgraded `flutter_ui_mcp_core` dependency to `^1.5.26` (also replaces 60 FPS `_TypingIndicator` in `ChatBubble`).
+  * Added widget test coverage in `test/flutter_ui_mcp_test.dart`.
+
 ## 1.5.25
 
 * **Lazy Conversation Rendering, `RepaintBoundary` GPU Isolation & Suite Upgrade**:

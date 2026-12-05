@@ -193,4 +193,36 @@ void main() {
       findsWidgets,
     );
   });
+
+  testWidgets('McpPlayground uses SteppedThinkingSpinner instead of CircularProgressIndicator when generating',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = _GeneratingPlaygroundController();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: McpPlayground(
+          controller: controller,
+          disableConfigDialog: true,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
+
+    expect(
+      find.text('Agent is thinking and processing tool calls...'),
+      findsOneWidget,
+    );
+    expect(find.byType(SteppedThinkingSpinner), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 300));
+    controller.dispose();
+  });
+}
+
+class _GeneratingPlaygroundController extends PlaygroundController {
+  @override
+  bool get isGenerating => true;
 }

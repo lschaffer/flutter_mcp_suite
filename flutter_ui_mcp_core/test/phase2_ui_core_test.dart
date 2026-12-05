@@ -950,8 +950,52 @@ void main() {
         ),
         findsWidgets,
       );
+      expect(
+        find.descendant(
+          of: find.byType(ChatBubble),
+          matching: find.byType(SteppedTypingIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SteppedTypingIndicator),
+          matching: find.byType(AnimatedBuilder),
+        ),
+        findsNothing,
+      );
+
+      // Pump past a 300ms step tick to ensure timer-driven step advances cleanly
+      await tester.pump(const Duration(milliseconds: 300));
 
       controller.dispose();
+    });
+
+    testWidgets('SteppedThinkingSpinner uses RepaintBoundary and low-FPS timer without CircularProgressIndicator', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SteppedThinkingSpinner(size: 16, strokeWidth: 2),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(SteppedThinkingSpinner), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(SteppedThinkingSpinner),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsOneWidget,
+      );
+
+      // Advance stepped arc tick
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(SteppedThinkingSpinner), findsOneWidget);
     });
 
     test('PlaygroundController throttles rapid streaming listener notifications', () async {
