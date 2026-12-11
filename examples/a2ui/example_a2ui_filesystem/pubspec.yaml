@@ -14,7 +14,7 @@ dependencies:
   flutter_a2ui_mcp:
     path: ../../../flutter_a2ui_mcp
   flutter_ui_mcp_core: ^1.5.10
-  dart_mcp_core: ^1.5.22
+  dart_mcp_core: ^1.5.23
   json_schema_builder: ^0.1.7
   path: ^1.9.1
   path_provider: ^2.1.6

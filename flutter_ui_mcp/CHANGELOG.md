@@ -1,3 +1,8 @@
+## 1.5.28
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.23`) and `flutter_ui_mcp_core` (`^1.5.28`) for early SSE stream stop when local models emit complete textual tool calls mid-stream.
+
 ## 1.5.27
 
 * **Synchronized Suite & Dependency Upgrade**:

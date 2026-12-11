@@ -1,3 +1,8 @@
+## 1.2.12
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.23`) and `flutter_ui_mcp_core` (`^1.5.28`).
+
 ## 1.2.11
 
 - **Synchronized Suite & Dependency Upgrade**:

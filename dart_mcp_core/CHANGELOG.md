@@ -1,3 +1,10 @@
+## 1.5.23
+
+- **Early Stream Stop on Complete Textual Tool Call (`_streamOpenAIWithClient`)**:
+  - Checks mid-stream inside `_streamOpenAIWithClient` whenever `toolCallAccumulators.isEmpty && tools.isNotEmpty` and the latest delta closes a textual tool-call block (` ``` `, `</tool_call>`, `</tools>`, `<tool_call|>`, or `<|tool_call|>`).
+  - As soon as `extractTextualToolCalls` validates at least one registered tool call, immediately sets `sawFinishReason = true` and breaks out of the SSE stream (cancelling the upstream `llama.cpp` HTTP stream instead of waiting minutes for post-call rambling or EOS).
+  - Added early stream stop regression tests in `test/llama_cpp_tool_calling_test.dart`.
+
 ## 1.5.22
 
 - **Local `llama.cpp` Tool Calling Fixes (Qwen3-Coder, Qwen2.5-Coder, Gemma4 & OmniCoder) & Dependency Upgrades**:

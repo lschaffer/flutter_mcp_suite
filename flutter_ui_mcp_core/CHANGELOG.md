@@ -1,3 +1,8 @@
+## 1.5.28
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` dependency to `^1.5.23` (early SSE stream termination when a complete textual tool call is detected mid-stream for local models like `Qwen2.5-Coder`).
+
 ## 1.5.27
 
 * **LLM Output Token Tooltip, Local `llama.cpp` Tool Calling Support & Dependency Upgrades**:

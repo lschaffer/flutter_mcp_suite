@@ -365,4 +365,160 @@ And a bare example: {"name": "another_fake_tool", "arguments": {"x": 1}}.
       },
     );
   });
+
+  group('Todo #17: Early Stream Stop on Complete Textual Tool Call', () {
+    const fsFindTool = MCPTool(
+      name: 'fs_find',
+      description: 'Find files by glob pattern.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'pattern': {'type': 'string'},
+        },
+        'required': ['pattern'],
+      },
+    );
+
+    String sseDeltaChunk(String content) =>
+        'data: ${jsonEncode({
+          'id': 'chatcmpl-early-stop',
+          'object': 'chat.completion.chunk',
+          'created': 1700000010,
+          'model': 'qwen2.5-coder-14b',
+          'choices': [
+            {
+              'index': 0,
+              'delta': {'content': content},
+              'finish_reason': null,
+            },
+          ],
+        })}\n\n';
+
+    test(
+      'terminates SSE stream immediately after closing ``` of fenced JSON fs_find call without waiting for trailing rambling or EOF',
+      () async {
+        bool streamCancelled = false;
+        bool trailingRambleRequested = false;
+        late StreamController<List<int>> controller;
+
+        LLMService.httpClientFactory = () => _FakeStreamHttpClient((req) async {
+              controller = StreamController<List<int>>(
+                onCancel: () {
+                  streamCancelled = true;
+                },
+              );
+
+              // Schedule SSE chunks 1..3 (NO [DONE], NO finish_reason!)
+              scheduleMicrotask(() {
+                controller.add(
+                  utf8.encode(sseDeltaChunk('Let me locate the Dart files.\n```json\n')),
+                );
+                controller.add(
+                  utf8.encode(sseDeltaChunk('{"name":"fs_find","arguments":{"pattern":"*.dart"}}\n')),
+                );
+                controller.add(
+                  utf8.encode(sseDeltaChunk('```')),
+                );
+                // Simulate Qwen2.5-Coder continuing to ramble 15ms later if stream wasn't stopped
+                Future<void>.delayed(const Duration(milliseconds: 15), () {
+                  if (!controller.isClosed && !streamCancelled) {
+                    trailingRambleRequested = true;
+                    controller.add(
+                      utf8.encode(sseDeltaChunk('\n### Step 2: Inspecting...\n')),
+                    );
+                  }
+                });
+              });
+
+              return http.StreamedResponse(
+                controller.stream,
+                200,
+                headers: {'content-type': 'text/event-stream'},
+              );
+            });
+
+        const config = LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          model: 'qwen2.5-coder-14b',
+          baseUrl: 'http://localhost:8083/v1',
+          apiKey: '',
+          useStreaming: true,
+          timeoutSeconds: 10,
+        );
+
+        final chunks = await LLMService.generateStream(
+          config: config,
+          messages: [ChatMessage.user('Find all dart files')],
+          tools: [...sampleTools, fsFindTool],
+        ).toList().timeout(const Duration(seconds: 3));
+
+        expect(streamCancelled, isTrue);
+        expect(trailingRambleRequested, isFalse);
+
+        final finalResp = chunks.lastWhere((c) => c.isDone).finalResponse!;
+        expect(finalResp.toolCalls, hasLength(1));
+        expect(finalResp.toolCalls.first.name, equals('fs_find'));
+        expect(finalResp.toolCalls.first.arguments, equals({'pattern': '*.dart'}));
+        expect(finalResp.text, equals('Let me locate the Dart files.'));
+      },
+    );
+
+    test(
+      'handles split closing delimiter </tool_call + > and does not abort on non-tool JSON fence',
+      () async {
+        bool streamCancelledOnProseFence = false;
+        late StreamController<List<int>> controller;
+
+        LLMService.httpClientFactory = () => _FakeStreamHttpClient((req) async {
+              controller = StreamController<List<int>>(
+                onCancel: () {
+                  streamCancelledOnProseFence = true;
+                },
+              );
+
+              scheduleMicrotask(() {
+                // First emit an unrelated JSON fence (must NOT trigger early stop)
+                controller.add(
+                  utf8.encode(sseDeltaChunk('Example:\n```json\n{"example":true}\n```\n')),
+                );
+                // Now emit a <tool_call> with split closing </tool_call + > across 2 chunks
+                controller.add(
+                  utf8.encode(sseDeltaChunk('<tool_call>{"name":"fs_find","arguments":{"pattern":"lib/**"}}\n</tool_call')),
+                );
+                controller.add(
+                  utf8.encode(sseDeltaChunk('>')),
+                );
+              });
+
+              return http.StreamedResponse(
+                controller.stream,
+                200,
+                headers: {'content-type': 'text/event-stream'},
+              );
+            });
+
+        const config = LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          model: 'omnicoder',
+          baseUrl: 'http://localhost:8084/v1',
+          apiKey: '',
+          useStreaming: true,
+          timeoutSeconds: 10,
+        );
+
+        final chunks = await LLMService.generateStream(
+          config: config,
+          messages: [ChatMessage.user('Find files under lib')],
+          tools: [...sampleTools, fsFindTool],
+        ).toList().timeout(const Duration(seconds: 3));
+
+        expect(streamCancelledOnProseFence, isTrue);
+        final finalResp = chunks.lastWhere((c) => c.isDone).finalResponse!;
+        expect(finalResp.toolCalls, hasLength(1));
+        expect(finalResp.toolCalls.first.name, equals('fs_find'));
+        expect(finalResp.toolCalls.first.arguments, equals({'pattern': 'lib/**'}));
+        expect(finalResp.text, contains('{"example":true}'));
+      },
+    );
+  });
 }

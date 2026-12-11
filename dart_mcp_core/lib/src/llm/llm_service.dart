@@ -824,6 +824,7 @@ class LLMService {
 
     final textBuffer = StringBuffer();
     final Map<int, Map<String, dynamic>> toolCallAccumulators = {};
+    ({List<LLMToolCall> toolCalls, String cleanedText})? earlyTextualExtraction;
 
     bool timedOut = false;
     bool sawFinishReason = false;
@@ -856,6 +857,18 @@ class LLMService {
           if (content != null && content.isNotEmpty) {
             textBuffer.write(content);
             yield LLMStreamChunk(textDelta: content);
+
+            if (toolCallAccumulators.isEmpty && tools.isNotEmpty) {
+              final currentText = textBuffer.toString();
+              if (_hasCompletedToolCallDelimiter(currentText, content)) {
+                final extracted = extractTextualToolCalls(currentText, tools);
+                if (extracted.toolCalls.isNotEmpty) {
+                  earlyTextualExtraction = extracted;
+                  sawFinishReason = true;
+                  break;
+                }
+              }
+            }
           } else if (choice.delta.hasReasoningContent) {
             final now = DateTime.now();
             if (lastHeartbeatAt == null ||
@@ -978,7 +991,12 @@ class LLMService {
     }
 
     var finalText = textBuffer.toString();
-    if (toolCalls.isEmpty && tools.isNotEmpty && finalText.trim().isNotEmpty) {
+    if (toolCalls.isEmpty && earlyTextualExtraction != null) {
+      toolCalls.addAll(earlyTextualExtraction.toolCalls);
+      finalText = earlyTextualExtraction.cleanedText;
+    } else if (toolCalls.isEmpty &&
+        tools.isNotEmpty &&
+        finalText.trim().isNotEmpty) {
       final extracted = extractTextualToolCalls(finalText, tools);
       if (extracted.toolCalls.isNotEmpty) {
         toolCalls.addAll(extracted.toolCalls);
@@ -2115,6 +2133,30 @@ class LLMService {
         toolCalls: toolCalls,
       ),
     );
+  }
+
+  /// Checks if [newDelta] closed a textual tool-call block in [buffer] so
+  /// streaming can terminate immediately without waiting for post-call rambling.
+  static bool _hasCompletedToolCallDelimiter(String buffer, String newDelta) {
+    final windowLen = newDelta.length + 16;
+    final tail = buffer.length > windowLen
+        ? buffer.substring(buffer.length - windowLen)
+        : buffer;
+    final tailLower = tail.toLowerCase();
+
+    if (tailLower.contains('</tool_call>') ||
+        tailLower.contains('</tools>') ||
+        tailLower.contains('<tool_call|>') ||
+        tailLower.contains('<|tool_call|>')) {
+      return true;
+    }
+    if (tail.contains('```')) {
+      final fenceCount = '```'.allMatches(buffer).length;
+      if (fenceCount >= 2 && fenceCount.isEven) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Safely decodes OpenAI/llama.cpp `function.arguments` strings, handling

@@ -373,3 +373,23 @@ When running a coding task in Assistant Mode on Windows (even while simply waiti
   - Streaming Qwen3/llama.cpp deltas where chunk 2+ sends `"id": ""` and `"name": ""` alongside argument fragments → preserves `id` & `name` and emits valid `LLMToolCall` (never `"The model returned an empty response."`).
   - SSE chunk split mid-JSON across two `handleData` byte chunks → properly buffered and sanitized.
   - Textual fallback parses Qwen2.5 fenced JSON, `<tool_call>{...}</tool_call>`, OmniCoder `<function=...><parameter=...>`, and Gemma4 `<|tool_call>call:...`, while ignoring JSON blocks whose `name` is not in `availableTools`.
+
+---
+
+## 17. `dart_mcp_core` — Early Stream Stop When a Complete Textual Tool Call Is Detected (Qwen2.5-Coder 14B)
+
+**Files:**
+- `dart_mcp_core/lib/src/llm/llm_service.dart` (`_streamOpenAIWithClient`)
+
+### Root Cause Observed
+- In `1.5.22`, `extractTextualToolCalls(finalText, tools)` only runs **after the entire SSE stream completes** (`llm_service.dart:982`).
+- When `Qwen2.5-Coder-14B` on `llama.cpp` emits a fenced ```` ```json {"name": "fs_find", "arguments": {...}} ``` ```` block in Step 1, `llama.cpp` does not stop generation at the closing ```` ``` ```` (because it's in `content`, not native `tool_calls`).
+- As a result, Qwen2.5-Coder keeps rambling through Step 2, Step 3, Step 4... for **6+ minutes** before EOS, delaying tool execution and hallucinating future steps before seeing Step 1's tool result.
+
+### Required Fix (`dart_mcp_core 1.5.23`)
+- [x] **Check for completed textual tool calls mid-stream (`_streamOpenAIWithClient`):**
+  - Inside the `await for (final event in timedStream)` loop, whenever `toolCallAccumulators.isEmpty && tools.isNotEmpty` and the newly appended `content` contains a closing delimiter (` ``` `, `</tool_call>`, `</tools>`, `<tool_call|>`, or `<|tool_call|>`):
+    - Run `extractTextualToolCalls(textBuffer.toString(), tools)`.
+    - If `extracted.toolCalls.isNotEmpty`, immediately set `sawFinishReason = true`, `break` out of the stream loop (closing the SSE response cleanly so `llama.cpp` stops generating immediately!), and return `extracted.toolCalls` + `extracted.cleanedText`!
+- [x] **Unit Test:**
+  - Simulate a streaming SSE response where chunk 1–3 emit a complete fenced JSON `fs_find` call followed by chunk 4+ rambling `"### Step 2..."` — verify `_streamOpenAIWithClient` terminates immediately after the closing ```` ``` ```` and yields the extracted `fs_find` `LLMToolCall` without waiting for chunk 4+.
