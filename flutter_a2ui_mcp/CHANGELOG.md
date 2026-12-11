@@ -1,3 +1,8 @@
+## 1.2.11
+
+- **Synchronized Suite & Dependency Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.22`), `flutter_ui_mcp_core` (`^1.5.27`), `material_ui` (`^1.13.0`), `file_picker` (`^13.6.1`), `flutter_markdown_plus` (`^1.1.0`), and `uuid` (`^4.7.0`).
+
 ## 1.2.10
 
 - **Synchronized Suite Upgrade**:

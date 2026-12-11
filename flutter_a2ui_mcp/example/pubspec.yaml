@@ -14,19 +14,19 @@ dependencies:
     sdk: flutter
   flutter_a2ui_mcp:
     path: ../
-  dart_mcp_core: ^1.5.13
+  dart_mcp_core: ^1.5.22
   flutter_ui_mcp_core: ^1.5.14
   mcp_playground_shared_tools:
     path: shared_tools
-  http: ^1.6.0
+  http: ^1.7.0
   fl_chart: ^1.2.0
   a2ui_flutter: ^0.6.0
   a2ui_core: ^0.10.0
   json_schema_builder: ^0.1.7
   image: ^4.8.0
-  file_picker: ^13.4.1
+  file_picker: ^13.6.1
   url_launcher: ^6.3.3
-  material_ui: ^1.12.0
+  material_ui: ^1.13.0
   example_a2ui_weather:
     path: ../../examples/a2ui/example_a2ui_weather
   example_a2ui_smarthome:

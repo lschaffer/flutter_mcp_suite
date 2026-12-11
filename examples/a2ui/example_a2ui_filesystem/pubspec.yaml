@@ -14,12 +14,12 @@ dependencies:
   flutter_a2ui_mcp:
     path: ../../../flutter_a2ui_mcp
   flutter_ui_mcp_core: ^1.5.10
-  dart_mcp_core: ^1.5.10
+  dart_mcp_core: ^1.5.22
   json_schema_builder: ^0.1.7
   path: ^1.9.1
   path_provider: ^2.1.6
-  http: ^1.6.0
-  material_ui: ^1.12.0
+  http: ^1.7.0
+  material_ui: ^1.13.0
 dependency_overrides:
   dart_mcp_core:
     path: ../../../dart_mcp_core
@@ -32,7 +32,7 @@ dependency_overrides:
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
+  flutter_lints: ^6.0.0
 
 flutter:
   uses-material-design: true

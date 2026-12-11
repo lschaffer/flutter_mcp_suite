@@ -8,4 +8,4 @@ environment:
 dependencies:
   dart_mcp_core:
     path: ../
-  http: ^1.6.0
+  http: ^1.7.0

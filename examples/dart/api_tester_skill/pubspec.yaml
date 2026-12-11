@@ -9,7 +9,7 @@ environment:
 dependencies:
   dart_mcp_core:
     path: ../../../dart_mcp_core
-  http: ^1.6.0
+  http: ^1.7.0
   path: ^1.9.1
 
 dependency_overrides:
@@ -17,4 +17,4 @@ dependency_overrides:
     path: ../../../dart_mcp_core
 
 dev_dependencies:
-  lints: ^6.0.0
+  lints: ^6.1.0

@@ -42,7 +42,13 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
   final Set<String> _pendingPriceFetches = {};
 
   final Map<LlmProvider, List<String>> _defaultModels = const {
-    LlmProvider.openai: ['o3-mini', 'gpt-4.5-preview', 'gpt-4o', 'gpt-4o-mini', 'o1'],
+    LlmProvider.openai: [
+      'o3-mini',
+      'gpt-4.5-preview',
+      'gpt-4o',
+      'gpt-4o-mini',
+      'o1',
+    ],
     LlmProvider.claude: [
       'claude-3-7-sonnet',
       'claude-3-5-sonnet-latest',
@@ -165,23 +171,26 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
         baseUrl: widget.baseUrlCtrl.text,
         apiKey: widget.apiKeyCtrl.text,
       );
-      ModelPricingService.fetchPrice(cfg).then((info) {
-        if (mounted) {
-          setState(() {
-            _cachedPriceMap[model] = info;
+      ModelPricingService.fetchPrice(cfg)
+          .then((info) {
+            if (mounted) {
+              setState(() {
+                _cachedPriceMap[model] = info;
+                _pendingPriceFetches.remove(model);
+              });
+            }
+          })
+          .catchError((_) {
             _pendingPriceFetches.remove(model);
           });
-        }
-      }).catchError((_) {
-        _pendingPriceFetches.remove(model);
-      });
     }
     return null;
   }
 
   String? _formatDropdownBadge(ModelPriceInfo? pricing) {
     if (pricing == null) return null;
-    final hasPrice = pricing.hasPricing &&
+    final hasPrice =
+        pricing.hasPricing &&
         (pricing.inputPer1MUsd > 0 || pricing.outputPer1MUsd > 0);
     final ctx = pricing.formattedContextWindow;
 
@@ -247,10 +256,10 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
     final pricing = _currentModelPrice;
     if (pricing == null) return const SizedBox.shrink();
 
-    final hasPrice = pricing.hasPricing &&
+    final hasPrice =
+        pricing.hasPricing &&
         (pricing.inputPer1MUsd > 0 || pricing.outputPer1MUsd > 0);
-    final hasCtx =
-        pricing.contextWindow != null && pricing.contextWindow! > 0;
+    final hasCtx = pricing.contextWindow != null && pricing.contextWindow! > 0;
     final isFree = pricing.isFree;
 
     if (!hasPrice && !hasCtx && !isFree) {
@@ -258,9 +267,7 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
     }
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark
-        ? const Color(0xFF2C241B)
-        : const Color(0xFFFFF3E0);
+    final cardBg = isDark ? const Color(0xFF2C241B) : const Color(0xFFFFF3E0);
     final borderColor = isDark
         ? const Color(0xFF5D4037)
         : const Color(0xFFFFCC80);
@@ -301,11 +308,7 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
       content = Text(
         'Free / Local Model ($sourceLabel)$ctxText\n'
         'Input: Free (\$0.00)  /  Output: Free (\$0.00)',
-        style: TextStyle(
-          fontSize: 12,
-          height: 1.35,
-          color: secondaryTextColor,
-        ),
+        style: TextStyle(fontSize: 12, height: 1.35, color: secondaryTextColor),
       );
     } else if (hasPrice) {
       final inEur = ModelPricingService.toEur(pricing.inputPer1MUsd);
@@ -314,21 +317,13 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
         'Price / 1M tokens ($sourceLabel)$ctxText\n'
         'Input:   \$${pricing.inputPer1MUsd.toStringAsFixed(2)}  /  €${inEur.toStringAsFixed(2)}\n'
         'Output: \$${pricing.outputPer1MUsd.toStringAsFixed(2)}  /  €${outEur.toStringAsFixed(2)}',
-        style: TextStyle(
-          fontSize: 12,
-          height: 1.35,
-          color: secondaryTextColor,
-        ),
+        style: TextStyle(fontSize: 12, height: 1.35, color: secondaryTextColor),
       );
     } else {
       content = Text(
         'Context window: ${pricing.formattedContextWindow} ($sourceLabel)\n'
         'Price information not available for this model',
-        style: TextStyle(
-          fontSize: 12,
-          height: 1.35,
-          color: secondaryTextColor,
-        ),
+        style: TextStyle(fontSize: 12, height: 1.35, color: secondaryTextColor),
       );
     }
 
@@ -554,10 +549,7 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('$e'),
-            backgroundColor: Colors.red.shade800,
-          ),
+          SnackBar(content: Text('$e'), backgroundColor: Colors.red.shade800),
         );
       }
       return _fetchedModels;
@@ -574,7 +566,8 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
 
     setState(() => _loadingModel = true);
     try {
-      final isFoundry = defaultTargetPlatform == TargetPlatform.windows &&
+      final isFoundry =
+          defaultTargetPlatform == TargetPlatform.windows &&
           (widget.baseUrlCtrl.text.contains('58101') ||
               widget.baseUrlCtrl.text.contains('127.0.0.1') ||
               widget.baseUrlCtrl.text.contains('localhost'));
@@ -585,8 +578,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
         if (success) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content:
-                  Text('Model "$modelName" loaded successfully into Foundry memory.'),
+              content: Text(
+                'Model "$modelName" loaded successfully into Foundry memory.',
+              ),
               backgroundColor: Colors.green,
             ),
           );
@@ -594,7 +588,8 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                  'Failed to load "$modelName". Verify name or run: foundry model load "$modelName"'),
+                'Failed to load "$modelName". Verify name or run: foundry model load "$modelName"',
+              ),
               backgroundColor: Colors.red,
             ),
           );
@@ -684,7 +679,8 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
               controller: widget.baseUrlCtrl,
               decoration: const InputDecoration(
                 labelText: 'Base Endpoint URL (optional)',
-                hintText: 'e.g. http://localhost:11434/api or http://127.0.0.1:58101/v1',
+                hintText:
+                    'e.g. http://localhost:11434/api or http://127.0.0.1:58101/v1',
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
@@ -713,9 +709,11 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
           Builder(
             builder: (context) {
               final defaultOpts = _getModelsForProvider(widget.provider);
-              final models =
-                  _fetchedModels.isNotEmpty ? _fetchedModels : defaultOpts;
-              final isFoundry = defaultTargetPlatform == TargetPlatform.windows &&
+              final models = _fetchedModels.isNotEmpty
+                  ? _fetchedModels
+                  : defaultOpts;
+              final isFoundry =
+                  defaultTargetPlatform == TargetPlatform.windows &&
                   (widget.baseUrlCtrl.text.contains('58101') ||
                       widget.baseUrlCtrl.text.contains('127.0.0.1') ||
                       widget.baseUrlCtrl.text.contains('localhost'));
@@ -746,11 +744,15 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
                               ? const SizedBox(
                                   width: 16,
                                   height: 16,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 )
                               : const Icon(Icons.refresh_rounded, size: 20),
                           tooltip: 'Fetch / Reload models from endpoint',
-                          onPressed: _fetchingModels ? null : _fetchAvailableModels,
+                          onPressed: _fetchingModels
+                              ? null
+                              : _fetchAvailableModels,
                         ),
                         IconButton(
                           icon: const Icon(Icons.arrow_drop_down, size: 22),
@@ -765,8 +767,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
                     displayText,
                     style: TextStyle(
                       fontSize: 14,
-                      fontWeight:
-                          hasSelection ? FontWeight.w600 : FontWeight.normal,
+                      fontWeight: hasSelection
+                          ? FontWeight.w600
+                          : FontWeight.normal,
                       color: hasSelection
                           ? Theme.of(context).textTheme.bodyMedium?.color
                           : Theme.of(context).hintColor,
@@ -787,7 +790,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.play_circle_outline, size: 16),
-                  label: Text(_loadingModel ? 'Loading...' : 'Load into Foundry'),
+                  label: Text(
+                    _loadingModel ? 'Loading...' : 'Load into Foundry',
+                  ),
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
@@ -843,10 +848,7 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
                             height: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(
-                            Icons.sync,
-                            size: 16,
-                          ),
+                        : const Icon(Icons.sync, size: 16),
                     label: Text(
                       _fetchedModels.isEmpty
                           ? 'Fetch Available Models'
@@ -891,7 +893,8 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
   }
 
   void _openModelSearchPicker(BuildContext context, List<String> models) {
-    final isMobile = !kIsWeb &&
+    final isMobile =
+        !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.android ||
             defaultTargetPlatform == TargetPlatform.iOS);
 
@@ -1022,16 +1025,18 @@ class _ModelSearchPickerContentState extends State<_ModelSearchPickerContent> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final badgeColor =
-        isDark ? const Color(0xFFFFB74D) : const Color(0xFFE65100);
+    final badgeColor = isDark
+        ? const Color(0xFFFFB74D)
+        : const Color(0xFFE65100);
 
     final filtered = _filter.isEmpty
         ? _currentModels
         : _currentModels
-            .where((m) => m.toLowerCase().contains(_filter.toLowerCase()))
-            .toList();
+              .where((m) => m.toLowerCase().contains(_filter.toLowerCase()))
+              .toList();
 
-    final showCustomOption = _filter.trim().isNotEmpty &&
+    final showCustomOption =
+        _filter.trim().isNotEmpty &&
         !_currentModels.any(
           (m) => m.toLowerCase() == _filter.trim().toLowerCase(),
         );
@@ -1184,9 +1189,13 @@ class _ModelSearchPickerContentState extends State<_ModelSearchPickerContent> {
                                 ? 'Tap reload to fetch models from the endpoint, or type a custom name in the search box above.'
                                 : 'You can type this name in the search bar and select "Use custom" to use it.',
                             textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 12, color: Colors.grey),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey,
+                            ),
                           ),
-                          if (_currentModels.isEmpty && widget.onReload != null) ...[
+                          if (_currentModels.isEmpty &&
+                              widget.onReload != null) ...[
                             const SizedBox(height: 16),
                             FilledButton.tonalIcon(
                               onPressed: _isReloading ? null : _handleReload,
@@ -1216,8 +1225,9 @@ class _ModelSearchPickerContentState extends State<_ModelSearchPickerContent> {
                         model,
                         style: TextStyle(
                           fontSize: 13,
-                          fontWeight:
-                              isSelected ? FontWeight.bold : FontWeight.w500,
+                          fontWeight: isSelected
+                              ? FontWeight.bold
+                              : FontWeight.w500,
                         ),
                       ),
                       trailing: Row(
@@ -1372,6 +1382,13 @@ class LlmAdvancedSettingsForm extends StatelessWidget {
   final TextEditingController? timeoutSecondsCtrl;
   final TextEditingController? reasoningEffortCtrl;
 
+  static const String _maxOutputTokensTooltip =
+      'Maximum output (completion) tokens per LLM response.\n'
+      '• OpenAI / OpenAI-compatible / DeepInfra / Mistral / Gemini / Ollama: '
+      '0 uses the provider/model default (max_tokens is omitted, not capped at 4096).\n'
+      '• Claude (Anthropic): API requires a positive value, so 0 falls back to 4096 '
+      '(set e.g. 8192 or 16384 for longer responses).';
+
   const LlmAdvancedSettingsForm({
     super.key,
     required this.tempCtrl,
@@ -1430,22 +1447,29 @@ class LlmAdvancedSettingsForm extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: TextFormField(
-                controller: maxTokensCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Max Tokens',
-                  hintText: '0 = default',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.data_usage),
-                  isDense: true,
+              child: Tooltip(
+                message: _maxOutputTokensTooltip,
+                waitDuration: const Duration(milliseconds: 350),
+                child: TextFormField(
+                  controller: maxTokensCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Global Max Output Tokens',
+                    helperText: 'Per response (0 = provider default)',
+                    suffixIcon: Tooltip(
+                      message: _maxOutputTokensTooltip,
+                      child: Icon(Icons.info_outline, size: 16),
+                    ),
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  validator: (v) {
+                    if (v == null || v.trim().isEmpty) return null;
+                    final n = int.tryParse(v.trim());
+                    if (n == null || n < 0) return 'Must be >= 0';
+                    return null;
+                  },
                 ),
-                validator: (v) {
-                  if (v == null || v.trim().isEmpty) return null;
-                  final n = int.tryParse(v.trim());
-                  if (n == null || n < 0) return 'Must be >= 0';
-                  return null;
-                },
               ),
             ),
           ],
@@ -1652,10 +1676,8 @@ class LlmAdvancedSettingsForm extends StatelessWidget {
                   ),
                   const PopupMenuDivider(),
                   ...LlmConfig.standardReasoningEfforts.map(
-                    (level) => PopupMenuItem<String>(
-                      value: level,
-                      child: Text(level),
-                    ),
+                    (level) =>
+                        PopupMenuItem<String>(value: level, child: Text(level)),
                   ),
                 ],
               ),

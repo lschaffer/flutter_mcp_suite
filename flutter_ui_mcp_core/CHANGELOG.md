@@ -1,3 +1,10 @@
+## 1.5.27
+
+* **LLM Output Token Tooltip, Local `llama.cpp` Tool Calling Support & Dependency Upgrades**:
+  * Updated `LlmAdvancedSettingsForm` (`llm_config_form.dart`) with a clearer **Global Max Output Tokens** label, helper text, and provider-specific behavior tooltip.
+  * Upgraded `dart_mcp_core` to `^1.5.22` (streaming `delta.tool_calls` accumulation fix, buffered SSE sanitizer, double-encoded argument decoding, and strict textual tool-call fallback for Qwen3, Qwen2.5, Gemma4, and OmniCoder).
+  * Upgraded dependencies: `material_ui` (`^1.13.0`), `file_picker` (`^13.6.1`), `flutter_markdown_plus` (`^1.1.0`), `markdown` (`^7.4.0`), `flutter_widget_from_html_core` (`^0.18.0`), `http` (`^1.7.0`), and `uuid` (`^4.7.0`).
+
 ## 1.5.26
 
 * **Low-FPS Stepped Thinking & Typing Indicators (`SteppedThinkingSpinner`, `SteppedTypingIndicator`)**:

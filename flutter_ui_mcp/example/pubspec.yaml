@@ -12,15 +12,15 @@ dependencies:
     sdk: flutter
   flutter_ui_mcp:
     path: ../
-  dart_mcp_core: ^1.5.9
+  dart_mcp_core: ^1.5.22
   flutter_ui_mcp_core: ^1.5.9
   mcp_playground_shared_tools:
     path: shared_tools
-  http: ^1.6.0
+  http: ^1.7.0
   dartssh2: ^4.1.0
   mime: ^2.0.0
   fl_chart: ^1.2.0
-  material_ui: ^1.12.0
+  material_ui: ^1.13.0
   example_progressive_tools:
     path: ../../examples/flutter/example_progressive_tools
   example_dynamic_skills:

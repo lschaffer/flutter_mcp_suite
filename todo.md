@@ -326,3 +326,50 @@ When running a coding task in Assistant Mode on Windows (even while simply waiti
   - Verify repeated `compress()` + `retrieve_memory` cycles stay strictly bounded (no exponential growth).
   - Verify `compress()` on a single user turn with 20+ consecutive tool calls actually compresses older tool pairs instead of returning `0 turns archived`.
   - Verify `EpisodicMemoryStore` prunes oldest entries/files once `maxArchives` (default `10`) is exceeded.
+
+---
+
+## 16. `dart_mcp_core` — Fix Local `llama.cpp` Tool Calling for Qwen3-Coder, Qwen2.5-Coder 14B, Gemma4 12B & OmniCoder
+
+**Files:**
+- `dart_mcp_core/lib/src/llm/llm_service.dart` (`_streamOpenAIWithClient`, `_generateOpenAIWithClient`, `_OpenAiCompatiblePatchClient._sanitizeChoices`, `_OpenAiCompatiblePatchClient.send`)
+
+### Root Causes Found
+1. **Qwen3-Coder / Gemma4 streaming `delta.tool_calls` silently wipes `name` & `id` (`llm_service.dart:883-888`) → `"The model returned an empty response."`:**
+   - Currently:
+     ```dart
+     if (d.id != null) acc['id'] = d.id;
+     if (d.function?.name != null) acc['name'] = d.function!.name;
+     ```
+   - `llama.cpp` sends `id` and `name` in chunk 1, then subsequent argument chunks include `"id": ""` and/or `"name": ""`. Because `.isNotEmpty` is not checked, chunk 2 **overwrites `acc['name']` with `""`**.
+   - At line 951 (`if (name.isNotEmpty)`), the entire tool call is silently dropped, leaving `toolCalls: []` and `text: ""`, which causes `agents_engine.dart:1556` to output **`"The model returned an empty response."`**.
+2. **`_sanitizeChoices` misses `"type": null` / `""` (`llm_service.dart:2152, 2169`) & unbuffered SSE line splitting (`llm_service.dart:2443-2469`):**
+   - `if (tc is Map && !tc.containsKey('type'))` fails when `llama.cpp` sends `"type": null` or `"type": ""` (`containsKey` is `true`, leaving `type` null so `tc.type == 'function'` at line 595 skips the call or `openai_dart` fails deserialization).
+   - In `_OpenAiCompatiblePatchClient.send()` streaming `StreamTransformer`, `text.split('\n')` runs per raw TCP byte chunk without buffering incomplete trailing lines across chunks; if a `data: {...}` tool-call SSE line spans 2 TCP packets, `jsonDecode` fails and skips `_sanitizeResponseMap`.
+3. **Missing textual tool-call fallback parser in `dart_mcp_core` (Qwen2.5-Coder 14B fenced JSON, OmniCoder `<tool_call><function=...>` XML, Gemma4 `<|tool_call>call:...`):**
+   - When `llama.cpp` falls back to `Chat format: Generic` or a model emits a textual tool call in `content` (`tool_calls: null`) — e.g. Qwen2.5-Coder fenced ```` ```json {"name":"fs_read_file","arguments":{...}} ``` ````, `<tool_call>{...}</tool_call>`, Qwen3/OmniCoder XML `<tool_call><function=NAME><parameter=KEY>VAL</parameter></function></tool_call>`, or Gemma4 `<|tool_call>call:NAME{...}<tool_call|>` — `dart_mcp_core` returns `toolCalls: []` and stops the coding loop.
+4. **Double-encoded `arguments` JSON string (`llm_service.dart:598, 949`):**
+   - Some local `llama.cpp` templates double-encode `function.arguments` as a JSON string inside a JSON string; `jsonDecode` returns a `String`, `as Map<String, dynamic>` throws, and `args` silently becomes `{}`.
+
+### Required Fixes (`dart_mcp_core 1.5.22`)
+- [x] **Fix streaming `delta.toolCalls` accumulation (`llm_service.dart:883-888`):**
+  - Only assign `acc['id']` when `d.id != null && d.id!.isNotEmpty`.
+  - Only update `acc['name']` when `fnName != null && fnName.isNotEmpty` (set if empty; append only if `fnName != existing` to support both repeated-name and chunked-name servers).
+  - Decode `arguments` safely: if `jsonDecode(argsStr)` returns a `String`, attempt one second `jsonDecode` before casting `Map<String, dynamic>.from(...)`.
+- [x] **Fix `_sanitizeChoices` & SSE line buffering (`llm_service.dart:595, 2152, 2169, 2443-2470`):**
+  - Change `!tc.containsKey('type')` to `(tc['type'] == null || tc['type'].toString().isEmpty)` in both `delta['tool_calls']` and `msg['tool_calls']`.
+  - In `_generateOpenAIWithClient` (line 595), accept `tc.type == null || tc.type.isEmpty || tc.type == 'function'`.
+  - Buffer incomplete trailing lines across `handleData` chunks (and flush in `handleDone`) in `_OpenAiCompatiblePatchClient.send()` so split SSE JSON frames are always sanitized.
+- [x] **Add strict, tool-name-validated textual tool-call fallback (`extractTextualToolCalls`):**
+  - Run ONLY when `toolCalls.isEmpty && tools.isNotEmpty`.
+  - Support:
+    1. `<tool_call>...</tool_call>` / `<tools>...</tools>` (both JSON and `<function=NAME><parameter=KEY>VALUE</parameter></function>` XML)
+    2. Fenced ```` ```json ... ``` ```` / ```` ``` ... ``` ```` blocks containing `{"name": ..., "arguments": ...}`
+    3. Bare JSON object `{"name": ..., "arguments": ...}`
+    4. Gemma4 `<|tool_call>call:NAME{...}<tool_call|>`
+  - **Strict validation:** Only accept a parsed call if `name` matches an available tool in `tools` and `arguments` decodes to a `Map<String, dynamic>` (preventing arbitrary JSON code blocks in prose from ever executing).
+  - Strip matched tool-call blocks from `response.text` when tool calls are extracted.
+- [x] **Unit Tests:**
+  - Streaming Qwen3/llama.cpp deltas where chunk 2+ sends `"id": ""` and `"name": ""` alongside argument fragments → preserves `id` & `name` and emits valid `LLMToolCall` (never `"The model returned an empty response."`).
+  - SSE chunk split mid-JSON across two `handleData` byte chunks → properly buffered and sanitized.
+  - Textual fallback parses Qwen2.5 fenced JSON, `<tool_call>{...}</tool_call>`, OmniCoder `<function=...><parameter=...>`, and Gemma4 `<|tool_call>call:...`, while ignoring JSON blocks whose `name` is not in `availableTools`.

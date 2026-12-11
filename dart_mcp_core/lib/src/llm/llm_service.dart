@@ -592,15 +592,24 @@ class LLMService {
 
     if (choice.message.toolCalls != null) {
       for (final tc in choice.message.toolCalls!) {
-        if (tc.type == 'function') {
-          Map<String, dynamic> args = {};
-          try {
-            args = jsonDecode(tc.function.arguments) as Map<String, dynamic>;
-          } catch (_) {}
+        final tcType = tc.type;
+        if (tcType.isEmpty || tcType == 'function') {
+          final args = _decodeToolArguments(tc.function.arguments);
           toolCalls.add(
             LLMToolCall(id: tc.id, name: tc.function.name, arguments: args),
           );
         }
+      }
+    }
+
+    var finalAnswer = answer;
+    if (toolCalls.isEmpty &&
+        tools.isNotEmpty &&
+        finalAnswer.trim().isNotEmpty) {
+      final extracted = extractTextualToolCalls(finalAnswer, tools);
+      if (extracted.toolCalls.isNotEmpty) {
+        toolCalls.addAll(extracted.toolCalls);
+        finalAnswer = extracted.cleanedText;
       }
     }
 
@@ -613,7 +622,7 @@ class LLMService {
           )
         : null;
 
-    return LLMResponse(text: answer, toolCalls: toolCalls, usage: usage);
+    return LLMResponse(text: finalAnswer, toolCalls: toolCalls, usage: usage);
   }
 
   static Future<LLMResponse> _generateOpenAI(
@@ -880,10 +889,22 @@ class LLMService {
                   'arguments': StringBuffer(),
                 },
               );
-              if (d.id != null) acc['id'] = d.id;
-              if (d.function?.name != null) acc['name'] = d.function!.name;
-              if (d.function?.arguments != null) {
-                (acc['arguments'] as StringBuffer).write(d.function!.arguments);
+              final dId = d.id;
+              if (dId != null && dId.isNotEmpty) {
+                acc['id'] = dId;
+              }
+              final fnName = d.function?.name;
+              if (fnName != null && fnName.isNotEmpty) {
+                final existing = acc['name'] as String;
+                if (existing.isEmpty) {
+                  acc['name'] = fnName;
+                } else if (fnName != existing && !existing.endsWith(fnName)) {
+                  acc['name'] = '$existing$fnName';
+                }
+              }
+              final fnArgs = d.function?.arguments;
+              if (fnArgs != null && fnArgs.isNotEmpty) {
+                (acc['arguments'] as StringBuffer).write(fnArgs);
               }
             }
           }
@@ -944,10 +965,7 @@ class LLMService {
       final id = acc['id'] as String;
       final name = acc['name'] as String;
       final argsStr = (acc['arguments'] as StringBuffer).toString();
-      Map<String, dynamic> args = {};
-      try {
-        args = jsonDecode(argsStr) as Map<String, dynamic>;
-      } catch (_) {}
+      final args = _decodeToolArguments(argsStr);
       if (name.isNotEmpty) {
         toolCalls.add(
           LLMToolCall(
@@ -959,11 +977,20 @@ class LLMService {
       }
     }
 
+    var finalText = textBuffer.toString();
+    if (toolCalls.isEmpty && tools.isNotEmpty && finalText.trim().isNotEmpty) {
+      final extracted = extractTextualToolCalls(finalText, tools);
+      if (extracted.toolCalls.isNotEmpty) {
+        toolCalls.addAll(extracted.toolCalls);
+        finalText = extracted.cleanedText;
+      }
+    }
+
     yield LLMStreamChunk(
       textDelta: '',
       isDone: true,
       finalResponse: LLMResponse(
-        text: textBuffer.toString(),
+        text: finalText,
         toolCalls: toolCalls,
       ),
     );
@@ -2089,6 +2116,492 @@ class LLMService {
       ),
     );
   }
+
+  /// Safely decodes OpenAI/llama.cpp `function.arguments` strings, handling
+  /// empty strings and double-encoded JSON strings (a JSON string whose decoded
+  /// value is another JSON string).
+  static Map<String, dynamic> _decodeToolArguments(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return {};
+    try {
+      dynamic decoded = jsonDecode(trimmed);
+      if (decoded is String) {
+        decoded = jsonDecode(decoded);
+      }
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  /// Strictly extracts textual tool calls emitted by local `llama.cpp` models
+  /// (Qwen2.5-Coder fenced JSON, `<tool_call>`/`<tools>` JSON or OmniCoder XML
+  /// `<function=NAME><parameter=KEY>VALUE</parameter></function>`, Gemma4
+  /// `<|tool_call>call:NAME{...}<tool_call|>`, or bare JSON objects) when native
+  /// `tool_calls` are empty.
+  ///
+  /// Only accepts calls whose `name` matches an available tool in [tools] and
+  /// whose arguments decode to a JSON object (`Map<String, dynamic>`). Strips
+  /// matched tool-call spans from [cleanedText].
+  static ({List<LLMToolCall> toolCalls, String cleanedText})
+      extractTextualToolCalls(String text, List<MCPTool> tools) {
+    if (tools.isEmpty || text.trim().isEmpty) {
+      return (toolCalls: const [], cleanedText: text);
+    }
+
+    final toolsByName = <String, MCPTool>{
+      for (final t in tools) t.name: t,
+    };
+    final extracted = <LLMToolCall>[];
+    final spans = <({int start, int end})>[];
+
+    bool overlaps(int start, int end) {
+      for (final s in spans) {
+        if (start < s.end && end > s.start) return true;
+      }
+      return false;
+    }
+
+    // 1. <tool_call>...</tool_call> or <tools>...</tools>
+    final tagRegex = RegExp(
+      r'<(tool_call|tools)\b[^>]*>([\s\S]*?)</\1>',
+      caseSensitive: false,
+    );
+    for (final m in tagRegex.allMatches(text)) {
+      if (overlaps(m.start, m.end)) continue;
+      final body = m.group(2) ?? '';
+      final xmlCalls = _parseXmlToolCalls(body, toolsByName);
+      if (xmlCalls.isNotEmpty) {
+        extracted.addAll(xmlCalls);
+        spans.add((start: m.start, end: m.end));
+        continue;
+      }
+
+      final strippedBody = _stripMarkdownFence(body.trim());
+      final jsonCalls = _parseJsonPayloadCalls(strippedBody, toolsByName);
+      if (jsonCalls.isNotEmpty) {
+        extracted.addAll(jsonCalls);
+        spans.add((start: m.start, end: m.end));
+      }
+    }
+
+    // 2. Gemma4 <|tool_call>call:NAME{...}<tool_call|>
+    final gemmaStartRegex = RegExp(r'<\|tool_call>call:([A-Za-z0-9_.:-]+)\s*');
+    int scanPos = 0;
+    while (scanPos < text.length) {
+      final gm = gemmaStartRegex.firstMatch(text.substring(scanPos));
+      if (gm == null) break;
+      final matchStart = scanPos + gm.start;
+      final name = gm.group(1)!.trim();
+      final afterNamePos = scanPos + gm.end;
+      if (afterNamePos < text.length && text[afterNamePos] == '{') {
+        final braceEnd = _findBalancedBraceEnd(text, afterNamePos);
+        if (braceEnd > afterNamePos) {
+          final tailSlice = text.substring(braceEnd);
+          final closeMatch =
+              RegExp(r'^\s*(?:<tool_call\|>|<\|tool_call\|>)').firstMatch(tailSlice);
+          if (closeMatch != null) {
+            final matchEnd = braceEnd + closeMatch.end;
+            if (!overlaps(matchStart, matchEnd) &&
+                toolsByName.containsKey(name)) {
+              final rawBrace = text.substring(afterNamePos, braceEnd);
+              final args = _parseGemma4ObjectArgs(rawBrace);
+              if (args != null) {
+                extracted.add(
+                  LLMToolCall(
+                    id: 'call_${name}_${_uuid.v4()}',
+                    name: name,
+                    arguments: args,
+                  ),
+                );
+                spans.add((start: matchStart, end: matchEnd));
+                scanPos = matchEnd;
+                continue;
+              }
+            }
+          }
+        }
+      }
+      scanPos = afterNamePos;
+    }
+
+    // 3. Markdown fenced code blocks (```json ... ``` or ``` ... ```)
+    final fenceRegex = RegExp(
+      r'```(?:json)?\s*\r?\n?([\s\S]*?)```',
+      caseSensitive: false,
+    );
+    for (final fm in fenceRegex.allMatches(text)) {
+      if (overlaps(fm.start, fm.end)) continue;
+      final body = (fm.group(1) ?? '').trim();
+      final calls = _parseJsonPayloadCalls(body, toolsByName);
+      if (calls.isNotEmpty) {
+        extracted.addAll(calls);
+        spans.add((start: fm.start, end: fm.end));
+      }
+    }
+
+    // 4. Bare JSON objects containing "name" outside matched spans
+    int idx = 0;
+    while (idx < text.length) {
+      final braceStart = text.indexOf('{', idx);
+      if (braceStart < 0) break;
+      final braceEnd = _findBalancedBraceEnd(text, braceStart);
+      if (braceEnd < 0) break;
+      if (overlaps(braceStart, braceEnd)) {
+        idx = braceStart + 1;
+        continue;
+      }
+      final candidate = text.substring(braceStart, braceEnd);
+      if (candidate.contains('"name"')) {
+        final calls = _parseJsonPayloadCalls(candidate, toolsByName);
+        if (calls.isNotEmpty) {
+          extracted.addAll(calls);
+          spans.add((start: braceStart, end: braceEnd));
+          idx = braceEnd;
+          continue;
+        }
+      }
+      idx = braceStart + 1;
+    }
+
+    if (extracted.isEmpty) {
+      return (toolCalls: const [], cleanedText: text);
+    }
+
+    spans.sort((a, b) => a.start.compareTo(b.start));
+    final out = StringBuffer();
+    int cursor = 0;
+    for (final s in spans) {
+      if (s.start > cursor) {
+        out.write(text.substring(cursor, s.start));
+      }
+      if (s.end > cursor) {
+        cursor = s.end;
+      }
+    }
+    if (cursor < text.length) {
+      out.write(text.substring(cursor));
+    }
+
+    final cleaned = out
+        .toString()
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+    return (toolCalls: extracted, cleanedText: cleaned);
+  }
+
+  static String _stripMarkdownFence(String body) {
+    final fenceMatch = RegExp(
+      r'^```(?:json)?\s*\r?\n?([\s\S]*?)```$',
+      caseSensitive: false,
+    ).firstMatch(body.trim());
+    return fenceMatch != null ? (fenceMatch.group(1) ?? '').trim() : body;
+  }
+
+  static List<LLMToolCall> _parseXmlToolCalls(
+    String body,
+    Map<String, MCPTool> toolsByName,
+  ) {
+    final fnRegex = RegExp(
+      r'<function=([^\s>]+)>([\s\S]*?)</function>',
+      caseSensitive: false,
+    );
+    final paramEqRegex = RegExp(
+      r'<parameter=([^\s>]+)>([\s\S]*?)</parameter>',
+      caseSensitive: false,
+    );
+    final paramAttrRegex = RegExp(
+      r'''<parameter\s+name=["']([^"']+)["']\s*>([\s\S]*?)</parameter>''',
+      caseSensitive: false,
+    );
+
+    final calls = <LLMToolCall>[];
+    for (final fnMatch in fnRegex.allMatches(body)) {
+      final name = (fnMatch.group(1) ?? '').trim();
+      final tool = toolsByName[name];
+      if (tool == null) continue;
+
+      final fnBody = fnMatch.group(2) ?? '';
+      final rawSchemaProps = tool.inputSchema?['properties'];
+      final schemaProps = rawSchemaProps is Map
+          ? Map<String, dynamic>.from(rawSchemaProps)
+          : const <String, dynamic>{};
+
+      final args = <String, dynamic>{};
+      for (final pm in paramEqRegex.allMatches(fnBody)) {
+        final key = (pm.group(1) ?? '').trim();
+        if (key.isEmpty) continue;
+        final rawVal = _trimSingleBoundaryNewline(pm.group(2) ?? '');
+        args[key] = _coerceXmlParamValue(rawVal, schemaProps[key]);
+      }
+      for (final pm in paramAttrRegex.allMatches(fnBody)) {
+        final key = (pm.group(1) ?? '').trim();
+        if (key.isEmpty) continue;
+        final rawVal = _trimSingleBoundaryNewline(pm.group(2) ?? '');
+        args[key] = _coerceXmlParamValue(rawVal, schemaProps[key]);
+      }
+
+      calls.add(
+        LLMToolCall(
+          id: 'call_${name}_${_uuid.v4()}',
+          name: name,
+          arguments: args,
+        ),
+      );
+    }
+    return calls;
+  }
+
+  static String _trimSingleBoundaryNewline(String value) {
+    var result = value;
+    if (result.startsWith('\r\n')) {
+      result = result.substring(2);
+    } else if (result.startsWith('\n')) {
+      result = result.substring(1);
+    }
+    if (result.endsWith('\r\n')) {
+      result = result.substring(0, result.length - 2);
+    } else if (result.endsWith('\n')) {
+      result = result.substring(0, result.length - 1);
+    }
+    return result;
+  }
+
+  static dynamic _coerceXmlParamValue(String raw, dynamic propSchema) {
+    final type = propSchema is Map ? propSchema['type']?.toString() : null;
+    final trimmed = raw.trim();
+    switch (type) {
+      case 'integer':
+        return int.tryParse(trimmed) ?? raw;
+      case 'number':
+        return num.tryParse(trimmed) ?? raw;
+      case 'boolean':
+        if (trimmed == 'true') return true;
+        if (trimmed == 'false') return false;
+        return raw;
+      case 'array':
+      case 'object':
+        try {
+          return jsonDecode(trimmed);
+        } catch (_) {
+          return raw;
+        }
+      default:
+        return raw;
+    }
+  }
+
+  static List<LLMToolCall> _parseJsonPayloadCalls(
+    String rawJson,
+    Map<String, MCPTool> toolsByName,
+  ) {
+    final trimmed = rawJson.trim();
+    if (trimmed.isEmpty) return const [];
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      return const [];
+    }
+
+    final calls = <LLMToolCall>[];
+    if (decoded is Map) {
+      final call = _tryBuildValidatedCall(decoded, toolsByName);
+      if (call != null) calls.add(call);
+    } else if (decoded is List) {
+      for (final item in decoded) {
+        if (item is Map) {
+          final call = _tryBuildValidatedCall(item, toolsByName);
+          if (call != null) calls.add(call);
+        }
+      }
+    }
+    return calls;
+  }
+
+  static LLMToolCall? _tryBuildValidatedCall(
+    Map rawMap,
+    Map<String, MCPTool> toolsByName,
+  ) {
+    final map = Map<String, dynamic>.from(rawMap);
+    final rawName = map['name'] ??
+        (map['function'] is Map ? (map['function'] as Map)['name'] : null);
+    final name = rawName?.toString().trim() ?? '';
+    if (name.isEmpty || !toolsByName.containsKey(name)) return null;
+
+    final hasArgsKey = map.containsKey('arguments');
+    final hasParamsKey = map.containsKey('parameters');
+    final dynamic rawArgs = hasArgsKey
+        ? map['arguments']
+        : (hasParamsKey
+              ? map['parameters']
+              : (map['function'] is Map
+                    ? (map['function'] as Map)['arguments']
+                    : null));
+
+    Map<String, dynamic> args;
+    if (rawArgs == null) {
+      if (!hasArgsKey && !hasParamsKey) {
+        args = {};
+      } else {
+        return null;
+      }
+    } else if (rawArgs is Map) {
+      args = Map<String, dynamic>.from(rawArgs);
+    } else if (rawArgs is String) {
+      try {
+        dynamic inner = jsonDecode(rawArgs.trim());
+        if (inner is String) inner = jsonDecode(inner);
+        if (inner is! Map) return null;
+        args = Map<String, dynamic>.from(inner);
+      } catch (_) {
+        return null;
+      }
+    } else {
+      return null;
+    }
+
+    return LLMToolCall(
+      id: (map['id']?.toString().trim().isNotEmpty ?? false)
+          ? map['id'].toString().trim()
+          : 'call_${name}_${_uuid.v4()}',
+      name: name,
+      arguments: args,
+    );
+  }
+
+  static int _findBalancedBraceEnd(String input, int startIndex) {
+    if (startIndex < 0 || startIndex >= input.length || input[startIndex] != '{') {
+      return -1;
+    }
+    int depth = 0;
+    bool inJsonString = false;
+    bool inGemmaString = false;
+    bool escaped = false;
+
+    for (int i = startIndex; i < input.length; i++) {
+      if (input.startsWith('<|"|>', i) && !inJsonString) {
+        inGemmaString = !inGemmaString;
+        i += 4;
+        continue;
+      }
+      if (inGemmaString) continue;
+
+      final ch = input[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch == '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch == '"') {
+        inJsonString = !inJsonString;
+        continue;
+      }
+      if (inJsonString) continue;
+
+      if (ch == '{') {
+        depth++;
+      } else if (ch == '}') {
+        depth--;
+        if (depth == 0) return i + 1;
+      }
+    }
+    return -1;
+  }
+
+  static Map<String, dynamic>? _parseGemma4ObjectArgs(String rawBrace) {
+    try {
+      final direct = jsonDecode(rawBrace);
+      if (direct is Map) return Map<String, dynamic>.from(direct);
+    } catch (_) {}
+
+    final normalized = _normalizeGemma4Object(rawBrace);
+    try {
+      final decoded = jsonDecode(normalized);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return null;
+  }
+
+  /// Converts Gemma4 `{key:<|"|>val<|"|>,count:5}` object syntax into valid JSON.
+  static String _normalizeGemma4Object(String input) {
+    final out = StringBuffer();
+    bool inJsonString = false;
+    bool inGemmaString = false;
+    bool escaped = false;
+
+    for (int i = 0; i < input.length; i++) {
+      if (!inJsonString && input.startsWith('<|"|>', i)) {
+        inGemmaString = !inGemmaString;
+        out.write('"');
+        i += 4;
+        continue;
+      }
+      final ch = input[i];
+      if (inGemmaString) {
+        if (ch == '\\') {
+          out.write(r'\\');
+        } else if (ch == '"') {
+          out.write(r'\"');
+        } else if (ch == '\n') {
+          out.write(r'\n');
+        } else if (ch == '\r') {
+          out.write(r'\r');
+        } else if (ch == '\t') {
+          out.write(r'\t');
+        } else {
+          out.write(ch);
+        }
+        continue;
+      }
+
+      if (inJsonString) {
+        out.write(ch);
+        if (escaped) {
+          escaped = false;
+        } else if (ch == '\\') {
+          escaped = true;
+        } else if (ch == '"') {
+          inJsonString = false;
+        }
+        continue;
+      }
+
+      if (ch == '"') {
+        inJsonString = true;
+        out.write(ch);
+        continue;
+      }
+
+      // Bare unquoted key: identifier immediately followed by ':'
+      if (RegExp(r'[A-Za-z_]').hasMatch(ch)) {
+        final keyStart = i;
+        var j = i + 1;
+        while (j < input.length && RegExp(r'[A-Za-z0-9_]').hasMatch(input[j])) {
+          j++;
+        }
+        var k = j;
+        while (k < input.length &&
+            (input[k] == ' ' || input[k] == '\t' || input[k] == '\r' || input[k] == '\n')) {
+          k++;
+        }
+        if (k < input.length && input[k] == ':') {
+          out.write('"');
+          out.write(input.substring(keyStart, j));
+          out.write('"');
+          i = j - 1;
+          continue;
+        }
+      }
+
+      out.write(ch);
+    }
+    return out.toString();
+  }
 }
 
 /// HTTP client wrapper that patches requests/responses for OpenAI-compatible
@@ -2149,7 +2662,9 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
         final toolCalls = delta['tool_calls'];
         if (toolCalls is List) {
           for (final tc in toolCalls) {
-            if (tc is Map && !tc.containsKey('type')) {
+            if (tc is Map &&
+                (tc['type'] == null ||
+                    tc['type'].toString().trim().isEmpty)) {
               tc['type'] = 'function';
               changed = true;
             }
@@ -2166,7 +2681,9 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
         final toolCalls = msg['tool_calls'];
         if (toolCalls is List) {
           for (final tc in toolCalls) {
-            if (tc is Map && !tc.containsKey('type')) {
+            if (tc is Map &&
+                (tc['type'] == null ||
+                    tc['type'].toString().trim().isEmpty)) {
               tc['type'] = 'function';
               changed = true;
             }
@@ -2440,37 +2957,44 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
             requestToSend.body.contains('"stream":true'));
 
     if (isStreaming) {
-      final transformer = StreamTransformer<List<int>, List<int>>.fromHandlers(
-        handleData: (bytes, sink) {
-          final text = utf8.decode(bytes, allowMalformed: true);
-          final lines = text.split('\n');
-          final patchedLines = <String>[];
-          for (final line in lines) {
-            final trimmed = line.trim();
-            if (trimmed.startsWith('data: ') && trimmed.length > 6) {
-              final jsonStr = trimmed.substring(6).trim();
-              if (jsonStr == '[DONE]') {
-                patchedLines.add(line);
-                continue;
-              }
-              try {
-                final decoded = jsonDecode(jsonStr);
-                if (decoded is Map<String, dynamic>) {
-                  if (_sanitizeResponseMap(decoded)) {
-                    patchedLines.add('data: ${jsonEncode(decoded)}');
-                    continue;
-                  }
-                }
-              } catch (_) {}
-            }
-            patchedLines.add(line);
+      final lineBuffer = StringBuffer();
+      final transformer = StreamTransformer<String, List<int>>.fromHandlers(
+        handleData: (chunk, sink) {
+          lineBuffer.write(chunk);
+          final current = lineBuffer.toString();
+          final lastNewline = current.lastIndexOf('\n');
+          if (lastNewline < 0) return;
+
+          final completePart = current.substring(0, lastNewline + 1);
+          final remainder = current.substring(lastNewline + 1);
+          lineBuffer
+            ..clear()
+            ..write(remainder);
+
+          final lines = completePart.split('\n');
+          final out = StringBuffer();
+          for (int i = 0; i < lines.length - 1; i++) {
+            out.write(_patchSseLine(lines[i]));
+            out.write('\n');
           }
-          sink.add(utf8.encode(patchedLines.join('\n')));
+          if (out.isNotEmpty) {
+            sink.add(utf8.encode(out.toString()));
+          }
+        },
+        handleDone: (sink) {
+          final remaining = lineBuffer.toString();
+          if (remaining.isNotEmpty) {
+            sink.add(utf8.encode(_patchSseLine(remaining)));
+          }
+          lineBuffer.clear();
+          sink.close();
         },
       );
 
       return http.StreamedResponse(
-        streamed.stream.transform(transformer),
+        streamed.stream
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .transform(transformer),
         streamed.statusCode,
         headers: streamed.headers,
         isRedirect: streamed.isRedirect,
@@ -2502,6 +3026,24 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
       persistentConnection: streamed.persistentConnection,
       reasonPhrase: streamed.reasonPhrase,
     );
+  }
+
+  static String _patchSseLine(String line) {
+    final hasTrailingCr = line.endsWith('\r');
+    final trimmed = line.trim();
+    if (trimmed.startsWith('data:') && trimmed.length > 5) {
+      final jsonStr = trimmed.substring(5).trim();
+      if (jsonStr != '[DONE]' && jsonStr.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(jsonStr);
+          if (decoded is Map<String, dynamic> && _sanitizeResponseMap(decoded)) {
+            final rewritten = 'data: ${jsonEncode(decoded)}';
+            return hasTrailingCr ? '$rewritten\r' : rewritten;
+          }
+        } catch (_) {}
+      }
+    }
+    return line;
   }
 
   @override

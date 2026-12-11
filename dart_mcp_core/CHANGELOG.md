@@ -1,3 +1,12 @@
+## 1.5.22
+
+- **Local `llama.cpp` Tool Calling Fixes (Qwen3-Coder, Qwen2.5-Coder, Gemma4 & OmniCoder) & Dependency Upgrades**:
+  - **Streaming `delta.toolCalls` accumulation (`llm_service.dart`)**: Only updates `acc['id']` / `acc['name']` when incoming chunks are non-empty, preventing trailing argument chunks with `"id": ""` / `"name": ""` from wiping the tool call name and causing `"The model returned an empty response."`.
+  - **Null/empty `type` normalization & buffered SSE transformer**: `_sanitizeChoices` now normalizes missing, `null`, or empty `tool_calls[].type` values to `'function'`, `_generateOpenAIWithClient` accepts empty or `'function'` types, and `_OpenAiCompatiblePatchClient.send()` buffers incomplete SSE lines across raw byte chunks (and flushes on `handleDone`).
+  - **Double-encoded arguments & strict textual fallback (`LLMService.extractTextualToolCalls`)**: Added `_decodeToolArguments` (handles stringified JSON inside JSON strings) and `extractTextualToolCalls(text, tools)` supporting Qwen2.5 fenced JSON, `<tool_call>`/`<tools>` JSON & OmniCoder XML (`<function=NAME><parameter=KEY>VALUE</parameter></function>`), Gemma4 `<|tool_call>call:NAME{...}<tool_call|>`, and bare JSON objects—strictly validated against registered `tools` names and stripped from `cleanedText`.
+  - Upgraded `http` (`^1.7.0`), `uuid` (`^4.7.0`), and dev dependency `test` (`^1.34.0`).
+  - Added unit tests in `test/llama_cpp_tool_calling_test.dart`.
+
 ## 1.5.21
 
 - **Bounded `RetrieveMemoryTool`, `ContextCompressor` Single-Turn Fix & `EpisodicMemoryStore` Retention Cap**:

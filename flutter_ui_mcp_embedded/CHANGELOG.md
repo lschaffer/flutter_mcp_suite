@@ -1,3 +1,9 @@
+## 1.5.30
+
+* **Upgrade `llamadart` to `^0.27.1` & Synchronized Suite Upgrade**:
+  * Upgraded `llamadart` dependency from `^0.25.0` to `^0.27.1` (verified compatibility with `EmbeddedLlmAdapter`).
+  * Aligned `dart_mcp_core` (`^1.5.22`) and `flutter_ui_mcp_core` (`^1.5.27`).
+
 ## 1.5.29
 
 * **Synchronized Suite Upgrade**:
