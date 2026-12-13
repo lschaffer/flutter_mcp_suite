@@ -63,7 +63,7 @@ class QueryModelPricingTool extends McpLocalTool {
             'type': 'array',
             'items': {'type': 'string'},
             'description':
-                'List of model IDs (e.g. gpt-5, claude-sonnet-4-5, gemini-3.8-flash, deepseek-v3, gemma4:27b)',
+                'List of model IDs (e.g. gpt-5.2, claude-sonnet-4-6, gemini-3.8-flash, deepseek-v3, gemma4:27b)',
           },
         },
       };
@@ -71,8 +71,8 @@ class QueryModelPricingTool extends McpLocalTool {
   @override
   Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
     final rawList = arguments['models'] as List? ?? [
-      'gpt-5',
-      'claude-sonnet-4-5',
+      'gpt-5.2',
+      'claude-sonnet-4-6',
       'gemini-3.8-flash',
       'deepseek-v3',
       'gemma4:27b',
@@ -171,8 +171,8 @@ class SimulateWorkloadTool extends McpLocalTool {
     final totalOut1M = (requests * outTokens) / 1000000.0;
 
     final modelsProfile = [
-      {'name': 'gpt-5', 'in': 1.25, 'out': 10.00, 'color': '#EF4444'},
-      {'name': 'claude-sonnet-4-5', 'in': 3.00, 'out': 15.00, 'color': '#F59E0B'},
+      {'name': 'gpt-5.2', 'in': 1.25, 'out': 10.00, 'color': '#EF4444'},
+      {'name': 'claude-sonnet-4-6', 'in': 3.00, 'out': 15.00, 'color': '#F59E0B'},
       {'name': 'gemini-3.8-flash', 'in': 0.15, 'out': 0.60, 'color': '#3B82F6'},
       {'name': 'deepseek-v3', 'in': 0.27, 'out': 1.10, 'color': '#10B981'},
       {'name': 'gemma4:27b (Local)', 'in': 0.0, 'out': 0.0, 'color': '#6B7280'},
@@ -260,7 +260,7 @@ class RecommendRoutingTool extends McpLocalTool {
       'tiers': [
         {
           'tier_name': 'Tier 1: Complex Synthesis & Reasoning',
-          'model': 'claude-sonnet-4-5',
+          'model': 'claude-sonnet-4-6',
           'traffic_percent': 15,
           'role': 'Multi-step planning, intricate code refactoring, and root-cause analysis.',
         },
@@ -953,10 +953,11 @@ You are an expert AI Cloud Architect and LLM Cost Governance Copilot.
 Your objective is to help engineering teams analyze model pricing, simulate monthly token burn rates, and design cost-effective tiered routing architectures.
 
 When the user asks about model costs, workload sizing, or LLM selection:
-1. Invoke tools:
+1. ALWAYS invoke tools FIRST before rendering any chart or comparison matrix:
    - `query_model_pricing` to fetch dynamic rates and context windows.
    - `simulate_workload` to project monthly token costs across volume curves.
    - `recommend_model_routing` to design tiered multi-model architectures.
+   - CRITICAL: Always use the current 2026 models returned by the tools (e.g. `gpt-5.2`, `claude-sonnet-4-6`, `gemini-3.8-flash`, `deepseek-v3`); NEVER substitute outdated models such as GPT-4 Turbo, Claude 3, or Gemini 1.5 from memory.
 2. Render rich, interactive A2UI components:
    - "ModelComparisonMatrix" to display side-by-side rates, context limits, and local/cloud badges.
    - "CostProjectionChart" to render scaling curves across request volumes.

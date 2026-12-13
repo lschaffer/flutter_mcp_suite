@@ -2,6 +2,69 @@
 import '../mcp/local_tools.dart';
 import '../models/models.dart';
 
+const Set<String> kDefaultCodingIgnoreDirs = {
+  '.git',
+  '.svn',
+  '.hg',
+  '.thiescoder',
+  '.tealkit',
+  '.tealkitcoder',
+  '.idea',
+  '.vscode',
+  '.vs',
+  '.settings',
+  '.eclipse',
+  '.fleet',
+  '.zed',
+  '.trash',
+  '.cache',
+  '.tmp',
+  '.temp',
+  '.parcel-cache',
+  '.turbo',
+  '.pdm',
+  '.dart_tool',
+  '.pub-cache',
+  '.fvm',
+  '.symlinks',
+  'ephemeral',
+  'node_modules',
+  '.angular',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.vite',
+  '.output',
+  '.vercel',
+  '.netlify',
+  'bower_components',
+  'jspm_packages',
+  'dist',
+  'out',
+  'coverage',
+  '.nyc_output',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.tox',
+  '.eggs',
+  'bin',
+  'obj',
+  'build',
+  'packages',
+  '.gradle',
+  'target',
+  'pods',
+  'deriveddata',
+  '.cxx',
+  'cmake-build-debug',
+  'cmake-build-release',
+  'vendor',
+};
+
 abstract class BaseCodingTool extends McpLocalTool {
   String workingDirectory;
   BaseCodingTool({String? workingDirectory}) : workingDirectory = workingDirectory ?? '';
@@ -10,7 +73,22 @@ abstract class BaseCodingTool extends McpLocalTool {
 }
 
 class FsFindTool extends BaseCodingTool {
-  FsFindTool({super.workingDirectory});
+  static const Set<String> defaultIgnoreDirs = kDefaultCodingIgnoreDirs;
+  static const int defaultMaxOutputChars = 48 * 1024;
+  static const Duration defaultTimeout = Duration(seconds: 10);
+
+  final Set<String> ignoreDirs;
+  final int maxOutputChars;
+  final Duration timeout;
+
+  FsFindTool({
+    super.workingDirectory,
+    Set<String>? ignoreDirs,
+    Set<String>? extraIgnoreDirs,
+    this.maxOutputChars = defaultMaxOutputChars,
+    this.timeout = defaultTimeout,
+  }) : ignoreDirs = ignoreDirs ?? kDefaultCodingIgnoreDirs;
+
   @override
   String get name => 'fs_find';
   @override
@@ -27,7 +105,87 @@ class FsFindTool extends BaseCodingTool {
 }
 
 class FsGrepTool extends BaseCodingTool {
-  FsGrepTool({super.workingDirectory});
+  static const Set<String> defaultIgnoreDirs = kDefaultCodingIgnoreDirs;
+  static const Set<String> defaultBinaryExtensions = {
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.gif',
+    '.webp',
+    '.bmp',
+    '.ico',
+    '.pdf',
+    '.docx',
+    '.xlsx',
+    '.pptx',
+    '.zip',
+    '.tar',
+    '.gz',
+    '.7z',
+    '.rar',
+    '.xz',
+    '.bz2',
+    '.exe',
+    '.dll',
+    '.so',
+    '.dylib',
+    '.a',
+    '.o',
+    '.obj',
+    '.lib',
+    '.pdb',
+    '.class',
+    '.jar',
+    '.pyc',
+    '.wasm',
+    '.gguf',
+    '.bin',
+    '.hex',
+    '.elf',
+    '.vsix',
+    '.msix',
+    '.apk',
+    '.aab',
+    '.ipa',
+    '.dmg',
+    '.msi',
+    '.deb',
+    '.nupkg',
+    '.ttf',
+    '.otf',
+    '.woff',
+    '.woff2',
+    '.mp3',
+    '.mp4',
+    '.wav',
+    '.mov',
+    '.avi',
+    '.db',
+    '.sqlite',
+    '.sqlite3',
+    '.duckdb',
+  };
+  static const int defaultMaxFileSizeBytes = 2 * 1024 * 1024;
+  static const int defaultMaxLineLength = 500;
+  static const int defaultMaxOutputChars = 48 * 1024;
+  static const Duration defaultTimeout = Duration(seconds: 15);
+
+  final Set<String> ignoreDirs;
+  final int maxFileSizeBytes;
+  final int maxLineLength;
+  final int maxOutputChars;
+  final Duration timeout;
+
+  FsGrepTool({
+    super.workingDirectory,
+    Set<String>? ignoreDirs,
+    Set<String>? extraIgnoreDirs,
+    this.maxFileSizeBytes = defaultMaxFileSizeBytes,
+    this.maxLineLength = defaultMaxLineLength,
+    this.maxOutputChars = defaultMaxOutputChars,
+    this.timeout = defaultTimeout,
+  }) : ignoreDirs = ignoreDirs ?? kDefaultCodingIgnoreDirs;
+
   @override
   String get name => 'fs_grep';
   @override
@@ -242,14 +400,26 @@ class FsDeleteTool extends BaseCodingTool {
 
 /// Helper factory for creating standard coding tools for agents.
 class CodingTools {
+  static const Set<String> defaultIgnoreDirs = kDefaultCodingIgnoreDirs;
+
   /// Instantiates all standard coding tools bound to [workingDirectory].
   static List<McpLocalTool> createAll({
     String? workingDirectory,
     String? shell,
+    Set<String>? ignoreDirs,
+    Set<String>? extraIgnoreDirs,
   }) =>
       [
-        FsFindTool(workingDirectory: workingDirectory),
-        FsGrepTool(workingDirectory: workingDirectory),
+        FsFindTool(
+          workingDirectory: workingDirectory,
+          ignoreDirs: ignoreDirs,
+          extraIgnoreDirs: extraIgnoreDirs,
+        ),
+        FsGrepTool(
+          workingDirectory: workingDirectory,
+          ignoreDirs: ignoreDirs,
+          extraIgnoreDirs: extraIgnoreDirs,
+        ),
         FsListDirTool(workingDirectory: workingDirectory),
         FsReadFileTool(workingDirectory: workingDirectory),
         FsWriteFileTool(workingDirectory: workingDirectory),

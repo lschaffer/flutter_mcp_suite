@@ -100,7 +100,9 @@ class ListFilesystemDirTool extends McpLocalTool {
         final aIsDir = a['isDirectory'] as bool;
         final bIsDir = b['isDirectory'] as bool;
         if (aIsDir != bIsDir) return aIsDir ? -1 : 1;
-        return (a['name'] as String).toLowerCase().compareTo((b['name'] as String).toLowerCase());
+        return (a['name'] as String).toLowerCase().compareTo(
+          (b['name'] as String).toLowerCase(),
+        );
       });
 
       return MCPToolResult(
@@ -152,10 +154,7 @@ class ReadFileContentTool extends McpLocalTool {
       if (!await file.exists()) {
         return MCPToolResult(
           content: [
-            MCPContent(
-              type: 'text',
-              text: 'File not found: "$reqPath"',
-            ),
+            MCPContent(type: 'text', text: 'File not found: "$reqPath"'),
           ],
           isError: true,
         );
@@ -178,9 +177,7 @@ class ReadFileContentTool extends McpLocalTool {
       );
     } catch (e) {
       return MCPToolResult(
-        content: [
-          MCPContent(type: 'text', text: 'Error reading file: $e'),
-        ],
+        content: [MCPContent(type: 'text', text: 'Error reading file: $e')],
         isError: true,
       );
     }
@@ -222,7 +219,8 @@ class _DirectoryExplorerWidget extends StatefulWidget {
   final CatalogItemContext itemContext;
 
   @override
-  State<_DirectoryExplorerWidget> createState() => _DirectoryExplorerWidgetState();
+  State<_DirectoryExplorerWidget> createState() =>
+      _DirectoryExplorerWidgetState();
 }
 
 class _DirectoryExplorerWidgetState extends State<_DirectoryExplorerWidget> {
@@ -251,7 +249,10 @@ class _DirectoryExplorerWidgetState extends State<_DirectoryExplorerWidget> {
           // Header path navigation bar
           Row(
             children: [
-              Icon(Icons.folder_open_outlined, color: theme.colorScheme.primary),
+              Icon(
+                Icons.folder_open_outlined,
+                color: theme.colorScheme.primary,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -287,9 +288,11 @@ class _DirectoryExplorerWidgetState extends State<_DirectoryExplorerWidget> {
             child: ListView.separated(
               shrinkWrap: true,
               itemCount: rawEntries.length,
-              separatorBuilder: (_, __) => const Divider(height: 1, indent: 36),
+              separatorBuilder: (_, _) => const Divider(height: 1, indent: 36),
               itemBuilder: (ctx, index) {
-                final entry = Map<String, Object?>.from(rawEntries[index] as Map);
+                final entry = Map<String, Object?>.from(
+                  rawEntries[index] as Map,
+                );
                 final name = entry['name']?.toString() ?? '';
                 final itemPath = entry['path']?.toString() ?? '';
                 final isDirectory = (entry['isDirectory'] as bool?) ?? false;
@@ -300,15 +303,23 @@ class _DirectoryExplorerWidgetState extends State<_DirectoryExplorerWidget> {
                 return ListTile(
                   dense: true,
                   selected: isSelected,
-                  selectedTileColor: theme.colorScheme.primaryContainer.withValues(alpha: 0.2),
+                  selectedTileColor: theme.colorScheme.primaryContainer
+                      .withValues(alpha: 0.2),
                   leading: Icon(
-                    isDirectory ? Icons.folder : Icons.insert_drive_file_outlined,
-                    color: isDirectory ? Colors.amber : theme.colorScheme.primary,
+                    isDirectory
+                        ? Icons.folder
+                        : Icons.insert_drive_file_outlined,
+                    color: isDirectory
+                        ? Colors.amber
+                        : theme.colorScheme.primary,
                     size: 20,
                   ),
                   title: Text(
                     name,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                   subtitle: isDirectory
                       ? null
@@ -317,7 +328,9 @@ class _DirectoryExplorerWidgetState extends State<_DirectoryExplorerWidget> {
                           style: const TextStyle(fontSize: 11),
                         ),
                   trailing: Icon(
-                    isDirectory ? Icons.chevron_right : Icons.visibility_outlined,
+                    isDirectory
+                        ? Icons.chevron_right
+                        : Icons.visibility_outlined,
                     size: 16,
                   ),
                   onTap: () async {
@@ -388,7 +401,10 @@ class _DirectoryExplorerWidgetState extends State<_DirectoryExplorerWidget> {
                       Expanded(
                         child: Text(
                           p.basename(_selectedFilePath!),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                       IconButton(
@@ -404,7 +420,9 @@ class _DirectoryExplorerWidgetState extends State<_DirectoryExplorerWidget> {
                   ),
                   const SizedBox(height: 6),
                   if (_isLoadingFile)
-                    const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                    const Center(
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
                   else
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
@@ -442,7 +460,8 @@ Catalog buildFilesystemA2uiCatalog() {
 }
 
 /// Backwards compatibility alias for [buildFilesystemA2uiCatalog].
-Catalog Function() get buildFilesystemGenuiCatalog => buildFilesystemA2uiCatalog;
+Catalog Function() get buildFilesystemGenuiCatalog =>
+    buildFilesystemA2uiCatalog;
 
 const String filesystemA2uiSystemPrompt = '''
 You are an interactive filesystem assistant backed by A2UI components and diagnostic tools.
@@ -489,21 +508,17 @@ class A2uiFilesystemScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final initialLlm = LlmConfig(
       provider: EnvLoader.getProvider(),
-      model: EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-4o'),
+      model: EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-5.2'),
       apiKey: EnvLoader.get('LLM_API_KEY'),
       baseUrl: EnvLoader.get('LLM_URL'),
     );
 
     return A2uiMcpPlayground(
-      initialLlmConfig: initialLlm.provider != LlmProvider.none ? initialLlm : null,
-      customLocalTools: [
-        ListFilesystemDirTool(),
-        ReadFileContentTool(),
-      ],
-      initialEnabledTools: const [
-        'list_directory_tree',
-        'read_file_content',
-      ],
+      initialLlmConfig: initialLlm.provider != LlmProvider.none
+          ? initialLlm
+          : null,
+      customLocalTools: [ListFilesystemDirTool(), ReadFileContentTool()],
+      initialEnabledTools: const ['list_directory_tree', 'read_file_content'],
       initialSystemPrompt: filesystemA2uiSystemPrompt,
       a2uiCatalog: buildFilesystemA2uiCatalog(),
       showAgentInspector: true,

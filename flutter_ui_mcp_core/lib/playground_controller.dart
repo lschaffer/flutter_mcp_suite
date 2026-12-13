@@ -415,6 +415,11 @@ class PlaygroundController extends ChangeNotifier {
   Widget? Function(BuildContext context, ChatMessage message)?
   messageContentBuilder;
 
+  /// Optional callback for extracting plain text from non-text binary
+  /// attachments (e.g. `.pdf`, `.docx`, `.xlsx`) before sending to the LLM.
+  Future<String?> Function(MessageAttachment attachment)?
+  attachmentTextExtractor;
+
   /// Optional decoration (e.g. background image, gradient, or color) for the chat/conversation view.
   Decoration? chatBackgroundDecoration;
 
@@ -700,6 +705,7 @@ class PlaygroundController extends ChangeNotifier {
     this._toolFilteringLlmSource = 'llm1',
     this.systemPromptTemplates,
     this.showSystemPromptTemplates = true,
+    this.attachmentTextExtractor,
   }) : _llmConfig = _sanitizeInitialLlmConfig(
          (initialLlmConfigs != null && initialLlmConfigs.isNotEmpty)
              ? initialLlmConfigs.first
@@ -1942,35 +1948,92 @@ class PlaygroundController extends ChangeNotifier {
     final List<ChatMessage> processed = [];
     for (final m in messages) {
       if (m.role == ChatRole.user &&
-          m.attachments != null &&
-          m.attachments!.isNotEmpty) {
+          ((m.attachments != null && m.attachments!.isNotEmpty) ||
+              (m.parts != null && m.parts!.isNotEmpty))) {
         final buffer = StringBuffer(m.content);
         final imagesOnly = <MessageAttachment>[];
-        for (final att in m.attachments!) {
-          final mime = att.mimeType.toLowerCase();
-          final name = att.name.toLowerCase();
-          final isText = isTextFile(mime, name);
+        final availableDocParts = (m.parts ?? const <ChatContentPart>[])
+            .whereType<DocumentPart>()
+            .where((p) => p.textContent != null && p.textContent!.trim().isNotEmpty)
+            .toList();
+        final consumedDocParts = <DocumentPart>{};
 
-          if (isText && att.bytes != null) {
-            try {
-              final content = utf8.decode(att.bytes!, allowMalformed: true);
-              buffer.writeln('\n\n[Attached File: ${att.name}]');
-              buffer.writeln('--- CONTENT START ---');
-              buffer.writeln(content);
-              buffer.writeln('--- CONTENT END ---');
-            } catch (_) {}
-          } else if (att.bytes != null && mime.startsWith('image/')) {
-            imagesOnly.add(att);
+        if (m.attachments != null) {
+          for (final att in m.attachments!) {
+            final mime = att.mimeType.toLowerCase();
+            final name = att.name.toLowerCase();
+            final isText = isTextFile(mime, name);
+
+            if (isText && att.bytes != null) {
+              try {
+                final content = utf8.decode(att.bytes!, allowMalformed: true);
+                buffer.writeln('\n\n[Attached File: ${att.name}]');
+                buffer.writeln('--- CONTENT START ---');
+                buffer.writeln(content);
+                buffer.writeln('--- CONTENT END ---');
+              } catch (_) {}
+            } else if (att.bytes != null && mime.startsWith('image/')) {
+              imagesOnly.add(att);
+            } else {
+              DocumentPart? matchedDoc;
+              for (final doc in availableDocParts) {
+                if (!consumedDocParts.contains(doc) && doc.fileName == att.name) {
+                  matchedDoc = doc;
+                  break;
+                }
+              }
+              if (matchedDoc != null) {
+                consumedDocParts.add(matchedDoc);
+                buffer.writeln('\n\n[Attached File: ${att.name}]');
+                buffer.writeln('--- CONTENT START ---');
+                buffer.writeln(matchedDoc.textContent!);
+                buffer.writeln('--- CONTENT END ---');
+              } else {
+                buffer.writeln(
+                  '\n\n[Attached binary file: ${att.name} (${att.mimeType}) — text extraction unavailable]',
+                );
+              }
+            }
           }
         }
+
+        List<ChatContentPart>? effectiveParts;
+        if (m.parts != null && m.parts!.isNotEmpty) {
+          final keptNonTextParts = <ChatContentPart>[];
+          for (final part in m.parts!) {
+            if (part is DocumentPart) {
+              if (!consumedDocParts.contains(part)) {
+                keptNonTextParts.add(part);
+              }
+            } else if (isMultiModal && part is! TextPart) {
+              keptNonTextParts.add(part);
+            }
+          }
+          if (keptNonTextParts.isNotEmpty) {
+            final filtered = <ChatContentPart>[];
+            for (final part in m.parts!) {
+              if (part is TextPart) {
+                filtered.add(part);
+              } else if (keptNonTextParts.contains(part)) {
+                filtered.add(part);
+              }
+            }
+            if (filtered.isNotEmpty) {
+              effectiveParts = filtered;
+            }
+          }
+        }
+
         processed.add(
           ChatMessage(
             id: m.id,
             role: m.role,
             content: buffer.toString(),
             timestamp: m.timestamp,
-            attachments: isMultiModal ? imagesOnly : null,
-            parts: isMultiModal ? m.parts : null,
+            attachments: isMultiModal && imagesOnly.isNotEmpty
+                ? imagesOnly
+                : null,
+            parts: effectiveParts,
           ),
         );
       } else if (m.role == ChatRole.tool) {
@@ -2117,7 +2180,16 @@ class PlaygroundController extends ChangeNotifier {
               att.bytes!,
               maxDimension: 1024,
             );
-            optList.add(att.copyWith(bytes: optBytes, size: optBytes.length));
+            optList.add(
+              att.copyWith(
+                bytes: optBytes,
+                size: optBytes.length,
+                mimeType: ImageOptimizer.detectMimeType(
+                  optBytes,
+                  fallback: att.mimeType,
+                ),
+              ),
+            );
           } else {
             optList.add(att);
           }
@@ -2128,12 +2200,25 @@ class PlaygroundController extends ChangeNotifier {
       if (_pendingParts.isNotEmpty) {
         final optParts = <ChatContentPart>[];
         for (final part in _pendingParts) {
-          if (part is ImagePart && part.bytes != null) {
-            final optBytes = await ImageOptimizer.shrinkToOptimalSize(
-              part.bytes!,
-              maxDimension: 1024,
-            );
-            optParts.add(part.copyWith(bytes: optBytes));
+          if (part is ImagePart) {
+            final rawBytes = part.resolvedBytes;
+            if (rawBytes != null) {
+              final optBytes = await ImageOptimizer.shrinkToOptimalSize(
+                rawBytes,
+                maxDimension: 1024,
+              );
+              optParts.add(
+                ImagePart.fromBytes(
+                  optBytes,
+                  mimeType: ImageOptimizer.detectMimeType(
+                    optBytes,
+                    fallback: part.mimeType,
+                  ),
+                ),
+              );
+            } else {
+              optParts.add(part);
+            }
           } else {
             optParts.add(part);
           }
@@ -2265,6 +2350,30 @@ class PlaygroundController extends ChangeNotifier {
         return;
       }
 
+      final extractedDocParts = <DocumentPart>[];
+      if (processedAttachments != null && attachmentTextExtractor != null) {
+        for (final att in processedAttachments) {
+          final mime = att.mimeType.toLowerCase();
+          final name = att.name.toLowerCase();
+          if (!isTextFile(mime, name) && !mime.startsWith('image/')) {
+            try {
+              final extracted = await attachmentTextExtractor!(att);
+              if (extracted != null && extracted.trim().isNotEmpty) {
+                extractedDocParts.add(
+                  DocumentPart(
+                    fileName: att.name,
+                    mimeType: att.mimeType,
+                    textContent: extracted,
+                  ),
+                );
+              }
+            } catch (e) {
+              _log('[AttachmentExtractor] Failed to extract ${att.name}: $e');
+            }
+          }
+        }
+      }
+
       final subPrompts = parseSubPromptSteps(text);
       _log('Parsed ${subPrompts.length} sub-prompt steps.');
 
@@ -2320,7 +2429,8 @@ class PlaygroundController extends ChangeNotifier {
 
         // 1. Add User Message (first step uses attachments if any, subsequent steps don't)
         List<ChatContentPart>? initialParts;
-        if (i == 0 && _pendingParts.isNotEmpty) {
+        if (i == 0 &&
+            (_pendingParts.isNotEmpty || extractedDocParts.isNotEmpty)) {
           final staged = <ChatContentPart>[];
           if (prompt.trim().isNotEmpty) staged.add(TextPart(prompt));
 
@@ -2336,13 +2446,16 @@ class PlaygroundController extends ChangeNotifier {
               <int>{};
 
           for (final part in _pendingParts) {
-            if (part is ImagePart && part.bytes != null) {
-              if (existingAttachmentBytes.contains(part.bytes!.length)) {
+            if (part is ImagePart) {
+              final partBytes = part.resolvedBytes;
+              if (partBytes != null &&
+                  existingAttachmentBytes.contains(partBytes.length)) {
                 continue; // Prevent duplicate image across attachments and parts
               }
             }
             staged.add(part);
           }
+          staged.addAll(extractedDocParts);
           if (staged.isNotEmpty) {
             initialParts = staged;
           }

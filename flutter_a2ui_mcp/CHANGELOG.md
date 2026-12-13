@@ -1,3 +1,22 @@
+## 1.2.14
+
+- **A2UI Surface Material Bridge & Tool-Loop Guard (`flutter_a2ui_mcp.dart`, `a2ui_chat_controller.dart`)**:
+  - Added `A2uiMaterialSurfaceHost` bridging `material_ui` theme, `flutter/material` `Material` surface, and `DefaultMaterialLocalizations` into `A2uiSurface`, fixing dark-mode basic catalog card theming and Web/release `Null check operator used on a null value` crashes on `Tabs`, `Slider`, `TextField`, and `ChoicePicker` components.
+  - Guarded custom catalog widget builders against unexpected LLM prop exceptions so invalid component payloads render an inline error notice instead of crashing the surface.
+  - Added duplicate tool-call loop guard and repetitive intermediate preamble deduplication in `McpA2uiChatController` so models like `GLM-5.3-Flash` stop re-polling identical tools and immediately render the final A2UI surface.
+- **Documentation & Synchronized Suite Upgrade**:
+  - Added live WebAssembly demo link (`https://tealkit.dev/flutter_mcp_suite/flutter_a2ui_mcp`) to `README.md`.
+  - Upgraded `flutter_ui_mcp_core` (`^1.5.30`).
+
+## 1.2.13
+
+- **Custom LLM Override Provider Reset (`flutter_a2ui_mcp.dart`)**:
+  - Reset Base Endpoint URL to `defaultBaseUrlForProvider(val)` and cleared Model Name whenever switching providers in Custom LLM Override.
+- **A2UI Examples & WebAssembly Updates**:
+  - Updated A2UI showcases to 2026 model presets, removed hardcoded fallback LLM profiles when `.env` is absent so deployed Web builds start clean, and improved `example_a2ui_benchmark_lab` tool-first prompting and 0–100 score normalization.
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.24`) and `flutter_ui_mcp_core` (`^1.5.29`).
+
 ## 1.2.12
 
 - **Synchronized Suite Upgrade**:

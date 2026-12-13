@@ -393,3 +393,72 @@ When running a coding task in Assistant Mode on Windows (even while simply waiti
     - If `extracted.toolCalls.isNotEmpty`, immediately set `sawFinishReason = true`, `break` out of the stream loop (closing the SSE response cleanly so `llama.cpp` stops generating immediately!), and return `extracted.toolCalls` + `extracted.cleanedText`!
 - [x] **Unit Test:**
   - Simulate a streaming SSE response where chunk 1–3 emit a complete fenced JSON `fs_find` call followed by chunk 4+ rambling `"### Step 2..."` — verify `_streamOpenAIWithClient` terminates immediately after the closing ```` ``` ```` and yields the extracted `fs_find` `LLMToolCall` without waiting for chunk 4+.
+
+---
+
+## 18. `dart_mcp_core` — Non-Blocking Isolate-Backed `fs_grep` & `fs_find` with Directory Pruning, Size & Output Caps
+
+**File:** `dart_mcp_core/lib/src/tools/coding_tools.dart` (`FsFindTool` lines 53–179, `FsGrepTool` lines 182–463, `CodingTools.createAll` lines 1533–1553)
+
+### Root Causes Observed
+1. **Synchronous file reads on the Flutter UI main isolate (`0% CPU` freeze / `Keine Rückmeldung`):**
+   - `FsGrepTool.execute` calls `entity.readAsBytesSync()` (line 378) directly on the caller's main isolate with **no file-size limit**.
+   - While waiting on Windows NTFS disk I/O and Windows Defender scanning multi-MB files, CPU usage drops to `0%` while Flutter's UI event loop is blocked, causing Windows to mark the app unresponsive (`Keine Rückmeldung`) for several seconds until the scan finishes.
+2. **Missing agent / IDE / build folders in `_ignoreDirs`:**
+   - `_ignoreDirs` (lines 106–115 and 185–194) only skips `.git`, `.dart_tool`, `node_modules`, `bin`, `obj`, `build`, `.idea`, `.vscode`.
+   - Agent and IDE directories such as `.thiescoder`, `.tealkit`, `.tealkitcoder`, `.vs`, `.settings`, `.pdm`, `.trash`, `dist`, `.venv`, `venv`, `__pycache__`, `.gradle`, and `target` are NOT ignored, so `fs_grep` scans 15–16+ MB JSON session archives in `.thiescoder/sessions/`.
+3. **No pre-descent directory pruning:**
+   - `dir.list(recursive: true)` (lines 122 and 353) still traverses every subdirectory inside ignored directories before Dart filters out the emitted file paths.
+4. **Unbounded line length and total output size:**
+   - `outputLines` (lines 413–421) appends full matching lines without per-line or total-character caps, allowing a single `fs_grep` match on minified files or single-line JSON session archives to return `369,045+` chars in one tool result.
+
+### Required Fixes (`dart_mcp_core 1.5.24`)
+- [x] **Execute `FsGrepTool` & `FsFindTool` in `Isolate.run(...)`:**
+  - Move filesystem traversal, file reading, UTF-8/Latin-1 decoding, and regex matching into static/top-level helper functions invoked via `Isolate.run(...)` so heavy disk I/O and regex matching never block the Flutter UI isolate (no non-sendable closures captured).
+- [x] **Pre-descent directory stack pruning:**
+  - Replace `dir.list(recursive: true)` inside the isolate with an explicit `List<Directory>` stack using `listSync(recursive: false, followLinks: false)` (catching `FileSystemException` per directory) and skipping any subdirectory whose lowercase basename is in `ignoreDirs` **before** descending into it.
+  - Still allow searching inside an ignored directory if it is explicitly targeted via `directory:` (e.g., `directory: '.thiescoder'`).
+- [x] **Expand default ignored directories & binary extension filters:**
+  - Add `.thiescoder`, `.tealkit`, `.tealkitcoder`, `.svn`, `.hg`, `.vs`, `.settings`, `.pdm`, `.trash`, `dist`, `__pycache__`, `.venv`, `venv`, `packages`, `.gradle`, `.next`, `.nuxt`, `target` to the default ignore set (and support optional `extraIgnoreDirs` / `ignoreDirs` override on `FsGrepTool`, `FsFindTool`, and `CodingTools.createAll`).
+  - Expand binary extensions in `FsGrepTool` with `.docx`, `.xlsx`, `.pptx`, `.lib`, `.pdb`, `.hex`, `.elf`, `.vsix`, `.msix`.
+- [x] **File-size, line-length, output-size & time-budget guards:**
+  - Check `entity.lengthSync()` **before** reading in `FsGrepTool` and skip empty files or files exceeding `maxFileSizeBytes` (default `2 * 1024 * 1024` = `2 MB`).
+  - Truncate any matching/context line exceeding `maxLineLength` (default `500` chars) with `… [truncated, N chars]`.
+  - Cap total output buffer at `maxOutputChars` (default `48 * 1024` = `48 KB`) and enforce a safety time budget (`15 s` for `fs_grep` / `10 s` for `fs_find`), returning partial results plus a clear truncation/timeout notice.
+- [x] **Unit Tests (`dart_mcp_core/test/`):**
+  - Verify `FsGrepTool` finds source matches while pruning `.thiescoder/sessions/*.json`, `.git/`, and `build/`, yet searches `.thiescoder` when explicitly passed as `directory: '.thiescoder'`.
+  - Verify `FsGrepTool` skips files larger than `maxFileSizeBytes`, truncates long lines exceeding `maxLineLength`, and respects `maxResults` and `maxOutputChars`.
+  - Verify `FsFindTool` prunes `.thiescoder/` and `build/` before descending and respects `maxResults`.
+
+
+---
+
+## 19. `flutter_ui_mcp_core` — PDF / DOCX Attachment Text Extraction Hook in `PlaygroundController`
+
+**File:** `flutter_ui_mcp_core/lib/playground_controller.dart` (`_preprocessMessages` lines 1943–1975, `sendMessage` lines 2340–2390)
+
+### Root Cause Observed
+When a user attaches a `.pdf` (or `.docx`) file via the paperclip button in `McpPlayground` (`_pickAttachments`), it is stored as a `MessageAttachment(mimeType: 'application/pdf', bytes: rawBytes)` without extracted text.
+In `PlaygroundController._preprocessMessages`:
+```dart
+if (isText && att.bytes != null) {
+  // Decodes UTF-8 and appends [Attached File: ...]
+} else if (att.bytes != null && mime.startsWith('image/')) {
+  imagesOnly.add(att);
+}
+```
+Because `isTextFile('application/pdf', name)` is `false` and `mime.startsWith('image/')` is `false`, **attached PDFs and `.docx` files are silently dropped** before the message reaches `LLMService` (which also only forwards `image/*` from `msg.attachments` and `DocumentPart` when `part.textContent` is non-empty). As a result, the LLM never receives the attached document's content and falls back to searching the workspace or reading raw binary PDF operators with `fs_read_file`.
+
+### Required Fixes (`flutter_ui_mcp_core 1.5.30`)
+- [x] **Add pluggable `attachmentTextExtractor` callback on `PlaygroundController`:**
+  - `Future<String?> Function(MessageAttachment attachment)? attachmentTextExtractor;`
+  - Allows host apps (like TealKit with `pdfrx` + `archive` `.docx` XML extraction) to extract plain text from non-text binary document attachments (`.pdf`, `.docx`, `.xlsx`, etc.) without forcing native PDF/Office dependencies onto `flutter_ui_mcp_core`.
+- [x] **Extract document attachments in `sendMessage` before persisting `userMsg`:**
+  - For each attachment in `processedAttachments` where `!isTextFile(mime, name)` and `!mime.startsWith('image/')`:
+    - If `attachmentTextExtractor != null`, await `attachmentTextExtractor!(att)`.
+    - If non-empty text is returned, attach it as a `DocumentPart(fileName: att.name, mimeType: att.mimeType, textContent: extracted)` in `userMsg.parts` (or store extracted text so `_preprocessMessages` injects `[Attached File: ${att.name}]\n--- CONTENT START ---\n$extracted\n--- CONTENT END ---` for **all** LLM providers — including non-multimodal and local `llama.cpp` / Ollama / OpenAI-compatible models!).
+  - Notice: in `_preprocessMessages`, ensure `DocumentPart` items in `m.parts` are preserved even when `isMultiModal == false` (currently line 1973 sets `parts: isMultiModal ? m.parts : null`, which would strip `DocumentPart` on text-only models!).
+- [x] **Fallback notice when no extractor is registered:**
+  - If a non-text, non-image attachment (e.g. `.pdf`) cannot be extracted, append a brief system/user note (`[Attached binary file: ${att.name} (${att.mimeType}) — text extraction unavailable]`) instead of silently dropping it, so the LLM knows what was attached.
+- [x] **Unit Test (`flutter_ui_mcp_core/test/`):**
+  - Verify `sendMessage` with an `application/pdf` `MessageAttachment` invokes `attachmentTextExtractor`, injects the extracted text into the prompt sent to `LLMService` (even when `isMultiModal == false`), and does not silently drop it.

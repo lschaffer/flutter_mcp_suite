@@ -1701,6 +1701,7 @@ class McpAgentEngine {
               type: MessageType.toolCall,
               toolName: call.name,
               toolArguments: call.arguments,
+              thoughtSignature: call.thoughtSignature,
               timestamp: DateTime.now(),
             );
             messages.add(callMsg);

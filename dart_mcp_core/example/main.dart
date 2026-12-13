@@ -45,7 +45,7 @@ Future<void> main() async {
   }
   if (providerStr == 'mistral') provider = LlmProvider.mistral;
 
-  final model = _env['LLM_MODEL'] ?? 'gpt-4o-mini';
+  final model = _env['LLM_MODEL'] ?? 'gpt-5-mini';
   final url = _env['LLM_URL'] ?? '';
   final apiKey = _env['LLM_API_KEY'] ?? _env['LLM_KEY'] ?? Platform.environment['OPENAI_API_KEY'] ?? 'your-openai-api-key';
 

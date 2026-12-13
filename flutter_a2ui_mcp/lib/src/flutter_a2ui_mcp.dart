@@ -4,6 +4,8 @@ import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart' hide LocalMCPClient;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as fm;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_ui_mcp_core/flutter_ui_mcp_core.dart';
@@ -616,34 +618,52 @@ class _A2uiMcpPlaygroundState extends State<A2uiMcpPlayground> {
                 }
               }
 
-              return item.widgetBuilder(
-                CatalogItemContext(
-                  id: node.componentId,
-                  data: dataMap,
-                  buildContext: ctx,
-                  onDispatchEvent: (evt) {
-                    String msg;
-                    if (evt.name == 'get_weather_forecast' &&
-                        evt.context.containsKey('city')) {
-                      final city = evt.context['city'];
-                      final hours = evt.context['hours'] ?? 24;
-                      msg = 'Get weather forecast for $city ($hours hours)';
-                    } else if (evt.name == 'search_travel_destinations' &&
-                        (evt.context.containsKey('destination') ||
-                            evt.context.containsKey('query'))) {
-                      final q = evt.context['query'] ??
-                          evt.context['destination'];
-                      msg = 'Search accommodations: $q';
-                    } else {
-                      final ctxStr = evt.context.isNotEmpty
-                          ? ' with parameters: ${jsonEncode(evt.context)}'
-                          : '';
-                      msg = 'Perform action ${evt.name}$ctxStr';
-                    }
-                    _a2uiController?.sendMessage(msg);
-                  },
-                ),
-              );
+              try {
+                return item.widgetBuilder(
+                  CatalogItemContext(
+                    id: node.componentId,
+                    data: dataMap,
+                    buildContext: ctx,
+                    onDispatchEvent: (evt) {
+                      String msg;
+                      if (evt.name == 'get_weather_forecast' &&
+                          evt.context.containsKey('city')) {
+                        final city = evt.context['city'];
+                        final hours = evt.context['hours'] ?? 24;
+                        msg = 'Get weather forecast for $city ($hours hours)';
+                      } else if (evt.name == 'search_travel_destinations' &&
+                          (evt.context.containsKey('destination') ||
+                              evt.context.containsKey('query'))) {
+                        final q = evt.context['query'] ??
+                            evt.context['destination'];
+                        msg = 'Search accommodations: $q';
+                      } else {
+                        final ctxStr = evt.context.isNotEmpty
+                            ? ' with parameters: ${jsonEncode(evt.context)}'
+                            : '';
+                        msg = 'Perform action ${evt.name}$ctxStr';
+                      }
+                      _a2uiController?.sendMessage(msg);
+                    },
+                  ),
+                );
+              } catch (e) {
+                final errTheme = Theme.of(ctx);
+                return Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: errTheme.colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Component ${item.name} failed to render: $e',
+                    style: TextStyle(
+                      color: errTheme.colorScheme.onErrorContainer,
+                      fontSize: 12,
+                    ),
+                  ),
+                );
+              }
             },
           ),
         );
@@ -1933,14 +1953,13 @@ class _A2uiMcpPlaygroundState extends State<A2uiMcpPlayground> {
                             );
                         final cached = _customProviderCache[val];
                         if (cached != null) {
-                          _customModelCtrl.text = cached.model;
                           _customApiKeyCtrl.text = cached.apiKey;
-                          _customBaseUrlCtrl.text = cached.baseUrl;
                         } else {
-                          _customModelCtrl.clear();
                           _customApiKeyCtrl.clear();
-                          _customBaseUrlCtrl.clear();
                         }
+                        _customModelCtrl.clear();
+                        _customBaseUrlCtrl.text =
+                            LlmConfigForm.defaultBaseUrlForProvider(val);
                         setState(() {
                           _customProvider = val;
                           if (_useCustomLlm) {
@@ -2283,25 +2302,9 @@ class _A2uiMcpPlaygroundState extends State<A2uiMcpPlayground> {
             ),
             child: Padding(
               padding: const EdgeInsets.all(12),
-              child: Builder(
-                builder: (surfaceCtx) {
-                  Widget surfaceWidget = A2uiSurface(surface: surfaceModel);
-                  if (Localizations.of<MaterialLocalizations>(
-                        surfaceCtx,
-                        MaterialLocalizations,
-                      ) ==
-                      null) {
-                    surfaceWidget = Localizations(
-                      locale: const Locale('en', 'US'),
-                      delegates: const [
-                        DefaultMaterialLocalizations.delegate,
-                        DefaultWidgetsLocalizations.delegate,
-                      ],
-                      child: surfaceWidget,
-                    );
-                  }
-                  return surfaceWidget;
-                },
+              child: A2uiMaterialSurfaceHost(
+                materialUiTheme: theme,
+                child: A2uiSurface(surface: surfaceModel),
               ),
             ),
           );
@@ -2548,4 +2551,81 @@ class _ToolsetGroup {
     this.isExternal = false,
     this.isInstalled = false,
   });
+}
+
+/// Bridges `material_ui` themes and localization into `package:flutter/material.dart`
+/// ancestors required by `a2ui_flutter`'s `A2uiSurface` and basic catalog widgets.
+class A2uiMaterialSurfaceHost extends StatelessWidget {
+  /// Creates an [A2uiMaterialSurfaceHost].
+  const A2uiMaterialSurfaceHost({
+    super.key,
+    required this.materialUiTheme,
+    required this.child,
+  });
+
+  /// Ambient `material_ui` theme to mirror into `flutter/material` `ThemeData`.
+  final ThemeData materialUiTheme;
+
+  /// Child widget tree (typically an `A2uiSurface`).
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final seedScheme = fm.ColorScheme.fromSeed(
+      seedColor: materialUiTheme.colorScheme.primary,
+      brightness: materialUiTheme.brightness,
+    );
+    final syncedScheme = seedScheme.copyWith(
+      primary: materialUiTheme.colorScheme.primary,
+      onPrimary: materialUiTheme.colorScheme.onPrimary,
+      secondary: materialUiTheme.colorScheme.secondary,
+      onSecondary: materialUiTheme.colorScheme.onSecondary,
+      surface: materialUiTheme.colorScheme.surface,
+      onSurface: materialUiTheme.colorScheme.onSurface,
+      onSurfaceVariant: materialUiTheme.colorScheme.onSurfaceVariant,
+      error: materialUiTheme.colorScheme.error,
+      onError: materialUiTheme.colorScheme.onError,
+      outline: materialUiTheme.colorScheme.outline,
+      outlineVariant: materialUiTheme.colorScheme.outlineVariant,
+      surfaceContainerHighest: materialUiTheme.colorScheme.surfaceContainerHighest,
+    );
+    final fmTheme = fm.ThemeData(
+      useMaterial3: true,
+      brightness: materialUiTheme.brightness,
+      colorScheme: syncedScheme,
+    );
+
+    Widget hosted = fm.Theme(
+      data: fmTheme,
+      child: fm.Material(
+        type: fm.MaterialType.transparency,
+        child: child,
+      ),
+    );
+
+    if (Localizations.of<fm.MaterialLocalizations>(
+          context,
+          fm.MaterialLocalizations,
+        ) ==
+        null) {
+      if (Localizations.maybeLocaleOf(context) != null) {
+        hosted = Localizations.override(
+          context: context,
+          delegates: const [fm.DefaultMaterialLocalizations.delegate],
+          child: hosted,
+        );
+      } else {
+        hosted = Localizations(
+          locale: const Locale('en', 'US'),
+          delegates: const [
+            fm.DefaultMaterialLocalizations.delegate,
+            DefaultWidgetsLocalizations.delegate,
+          ],
+          child: hosted,
+        );
+      }
+    }
+
+    return hosted;
+  }
 }

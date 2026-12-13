@@ -127,10 +127,10 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       _isNewProfile = true;
       _editingProfileId = 'llm_${DateTime.now().millisecondsSinceEpoch}';
       _nameCtrl.text = 'LLM $nextIndex';
-      _provider = LlmProvider.mistral;
-      _modelCtrl.text = 'mistral-medium-latest';
+      _provider = LlmProvider.openaiCompatible;
+      _modelCtrl.text = '';
       _apiKeyCtrl.text = '';
-      _baseUrlCtrl.text = 'https://api.mistral.ai/v1';
+      _baseUrlCtrl.text = '';
       _tempCtrl.text = '0.2';
       _maxTokensCtrl.text = '0';
       _maxToolCallsCtrl.text = '30';
@@ -619,7 +619,7 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
 
     final strategyDescription = switch (strategy) {
       'prefilter' =>
-        '• 2nd-Stage Prefilter: Runs an upfront secondary LLM call (e.g. Hetzner, Gemini Flash) to preselect matching tools before the main turn.\n'
+        '• 2nd-Stage Prefilter: Runs an upfront secondary LLM call (e.g. Gemini Flash, GPT-4o-mini) to preselect matching tools before the main turn.\n'
             '  ✓ Best for: Local GGUF / Embedded models & SLMs (≤14B) to prevent 4K context overflows and ensure direct tool calls.\n'
             '  ℹ️ Requires: A capable Tool Filter Model configured below.',
       'progressive' =>

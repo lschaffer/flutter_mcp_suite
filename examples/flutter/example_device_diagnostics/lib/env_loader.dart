@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 
@@ -6,22 +7,24 @@ class EnvLoader {
   static final Map<String, String> _env = {};
 
   static Future<void> load() async {
-    final possiblePaths = [
-      '../../../.env',
-      '../../.env',
-      '../.env',
-      '.env',
-    ];
+    if (!kIsWeb) {
+      final possiblePaths = [
+        '../../../.env',
+        '../../.env',
+        '../.env',
+        '.env',
+      ];
 
-    for (final path in possiblePaths) {
-      try {
-        final file = File(path);
-        if (await file.exists()) {
-          final lines = await file.readAsLines();
-          _parseLines(lines);
-          return;
-        }
-      } catch (_) {}
+      for (final path in possiblePaths) {
+        try {
+          final file = File(path);
+          if (await file.exists()) {
+            final lines = await file.readAsLines();
+            _parseLines(lines);
+            return;
+          }
+        } catch (_) {}
+      }
     }
 
     try {
@@ -54,7 +57,7 @@ class EnvLoader {
   }
 
   static String get(String key, {String defaultValue = ''}) {
-    return _env[key] ?? Platform.environment[key] ?? defaultValue;
+    return _env[key] ?? (kIsWeb ? null : Platform.environment[key]) ?? defaultValue;
   }
 
   static LlmProvider getProvider() {

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 
@@ -6,53 +7,55 @@ class EnvLoader {
   static final Map<String, String> _env = {};
 
   static Future<void> load() async {
-    // 1. Walk up from the executable directory (for desktop Windows/macOS/Linux)
-    try {
-      Directory dir = File(Platform.resolvedExecutable).parent;
-      for (int i = 0; i < 7; i++) {
-        final candidate = File('${dir.path}/.env');
-        if (candidate.existsSync()) {
-          _parseLines(candidate.readAsLinesSync());
-          if (_env.isNotEmpty) return;
-        }
-        final parent = dir.parent;
-        if (parent.path == dir.path) break;
-        dir = parent;
-      }
-    } catch (_) {}
-
-    // 2. Walk up from current working directory
-    try {
-      Directory dir = Directory.current;
-      for (int i = 0; i < 6; i++) {
-        final candidate = File('${dir.path}/.env');
-        if (candidate.existsSync()) {
-          _parseLines(candidate.readAsLinesSync());
-          if (_env.isNotEmpty) return;
-        }
-        final parent = dir.parent;
-        if (parent.path == dir.path) break;
-        dir = parent;
-      }
-    } catch (_) {}
-
-    // 3. Fallback relative paths
-    final possiblePaths = [
-      '../../../.env',
-      '../../.env',
-      '../.env',
-      '.env',
-    ];
-
-    for (final path in possiblePaths) {
+    if (!kIsWeb) {
+      // 1. Walk up from the executable directory (for desktop Windows/macOS/Linux)
       try {
-        final file = File(path);
-        if (await file.exists()) {
-          final lines = await file.readAsLines();
-          _parseLines(lines);
-          if (_env.isNotEmpty) return;
+        Directory dir = File(Platform.resolvedExecutable).parent;
+        for (int i = 0; i < 7; i++) {
+          final candidate = File('${dir.path}/.env');
+          if (candidate.existsSync()) {
+            _parseLines(candidate.readAsLinesSync());
+            if (_env.isNotEmpty) return;
+          }
+          final parent = dir.parent;
+          if (parent.path == dir.path) break;
+          dir = parent;
         }
       } catch (_) {}
+
+      // 2. Walk up from current working directory
+      try {
+        Directory dir = Directory.current;
+        for (int i = 0; i < 6; i++) {
+          final candidate = File('${dir.path}/.env');
+          if (candidate.existsSync()) {
+            _parseLines(candidate.readAsLinesSync());
+            if (_env.isNotEmpty) return;
+          }
+          final parent = dir.parent;
+          if (parent.path == dir.path) break;
+          dir = parent;
+        }
+      } catch (_) {}
+
+      // 3. Fallback relative paths
+      final possiblePaths = [
+        '../../../.env',
+        '../../.env',
+        '../.env',
+        '.env',
+      ];
+
+      for (final path in possiblePaths) {
+        try {
+          final file = File(path);
+          if (await file.exists()) {
+            final lines = await file.readAsLines();
+            _parseLines(lines);
+            if (_env.isNotEmpty) return;
+          }
+        } catch (_) {}
+      }
     }
 
     // 4. Asset bundle fallback
@@ -86,7 +89,7 @@ class EnvLoader {
   }
 
   static String get(String key, {String defaultValue = ''}) {
-    return _env[key] ?? Platform.environment[key] ?? defaultValue;
+    return _env[key] ?? (kIsWeb ? null : Platform.environment[key]) ?? defaultValue;
   }
 
   static LlmProvider getProvider() {
@@ -111,11 +114,12 @@ class EnvLoader {
     }
   }
 
-  static LlmConfig getInitialLlmConfig() {
+  static LlmConfig? getInitialLlmConfig() {
     final provider = getProvider();
+    if (provider == LlmProvider.none) return null;
     return LlmConfig(
-      provider: provider != LlmProvider.none ? provider : LlmProvider.openai,
-      model: get('LLM_MODEL', defaultValue: get('OPENAI_MODEL', defaultValue: 'gpt-4o')),
+      provider: provider,
+      model: get('LLM_MODEL', defaultValue: get('OPENAI_MODEL', defaultValue: 'gpt-5.2')),
       apiKey: get('LLM_API_KEY', defaultValue: get('OPENAI_API_KEY', defaultValue: get('API_KEY'))),
       baseUrl: get('LLM_URL', defaultValue: get('OPENAI_BASE_URL', defaultValue: get('BASE_URL'))),
     );

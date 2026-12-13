@@ -1879,10 +1879,11 @@ class ChatBubble extends StatelessWidget {
 
     final nonTextParts = parts.where((p) {
       if (p is TextPart) return false;
-      if (p is ImagePart &&
-          p.bytes != null &&
-          attByteLengths.contains(p.bytes!.length)) {
-        return false;
+      if (p is ImagePart) {
+        final imgBytes = p.resolvedBytes;
+        if (imgBytes != null && attByteLengths.contains(imgBytes.length)) {
+          return false;
+        }
       }
       return true;
     }).toList();
@@ -1912,7 +1913,8 @@ class ChatBubble extends StatelessWidget {
     ImagePart part,
     ThemeData theme,
   ) {
-    final hasBytes = part.bytes != null && part.bytes!.isNotEmpty;
+    final imgBytes = part.resolvedBytes;
+    final hasBytes = imgBytes != null && imgBytes.isNotEmpty;
     final hasUrl = part.url != null && part.url!.isNotEmpty;
     if (!hasBytes && !hasUrl) return const SizedBox.shrink();
 
@@ -1931,7 +1933,7 @@ class ChatBubble extends StatelessWidget {
           ),
           child: hasBytes
               ? Image.memory(
-                  part.bytes!,
+                  imgBytes,
                   fit: BoxFit.cover,
                   errorBuilder: (ctx, err, stack) => const Icon(Icons.broken_image, size: 24),
                 )
@@ -2016,7 +2018,8 @@ class ChatBubble extends StatelessWidget {
   }
 
   void _showImagePartPreviewDialog(BuildContext context, ImagePart part) {
-    final hasBytes = part.bytes != null && part.bytes!.isNotEmpty;
+    final imgBytes = part.resolvedBytes;
+    final hasBytes = imgBytes != null && imgBytes.isNotEmpty;
     final hasUrl = part.url != null && part.url!.isNotEmpty;
     if (!hasBytes && !hasUrl) return;
 
@@ -2033,7 +2036,7 @@ class ChatBubble extends StatelessWidget {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
                 child: hasBytes
-                    ? Image.memory(part.bytes!, fit: BoxFit.contain)
+                    ? Image.memory(imgBytes, fit: BoxFit.contain)
                     : Image.network(part.url!, fit: BoxFit.contain),
               ),
             ),

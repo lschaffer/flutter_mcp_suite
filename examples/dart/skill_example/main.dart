@@ -97,7 +97,7 @@ Future<void> main() async {
       print('Set it in the project root .env file:');
       print('  LLM_PROVIDER=openai');
       print('  LLM_API_KEY=sk-...');
-      print('  LLM_MODEL=gpt-4o-mini');
+      print('  LLM_MODEL=gpt-5-mini');
       exit(1);
   }
 

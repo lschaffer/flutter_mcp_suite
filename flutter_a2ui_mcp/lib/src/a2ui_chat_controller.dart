@@ -53,6 +53,15 @@ class A2uiChatEntry {
   final List<mp.MessageAttachment>? attachments;
 }
 
+/// Stream generator signature matching [mp.LLMService.generateStream],
+/// injectable for testing [McpA2uiChatController].
+typedef A2uiLlmStreamGenerator = Stream<mp.LLMStreamChunk> Function({
+  required mp.LlmConfig config,
+  required List<mp.ChatMessage> messages,
+  List<mp.MCPTool>? tools,
+  String? systemPrompt,
+});
+
 /// A [ChangeNotifier] that bridges `dart_mcp_core`'s [mp.LLMService]
 /// to an A2UI conversation pipeline.
 ///
@@ -72,6 +81,7 @@ class McpA2uiChatController extends ChangeNotifier {
     this.maxToolIterations = 10,
     this.useExpressFormat = true,
     PlaygroundController? playgroundController,
+    this.llmStreamGenerator,
   })  : _llmConfig = llmConfig,
         _tools = List.unmodifiable(tools),
         _systemPrompt = systemPrompt,
@@ -120,6 +130,10 @@ class McpA2uiChatController extends ChangeNotifier {
       _cachedBasicComponentNames ??= basicCatalog().components.keys.toSet();
 
   final PlaygroundController? _playgroundController;
+
+  /// Optional custom LLM stream generator (defaults to [mp.LLMService.generateStream]).
+  final A2uiLlmStreamGenerator? llmStreamGenerator;
+
   mp.LlmConfig _llmConfig;
   List<mp.McpLocalTool> _tools;
   final String? _systemPrompt;
@@ -305,8 +319,18 @@ class McpA2uiChatController extends ChangeNotifier {
     final effectiveTools = _gatherEffectiveTools();
 
     int toolIteration = 0;
-    while (!_cancelled && toolIteration <= maxToolIterations) {
+    final Map<String, int> executedToolSignatures = {};
+    bool forceNoToolsNextTurn = false;
+    String? lastIntermediateText;
+
+    while (!_cancelled &&
+        (toolIteration <= maxToolIterations || forceNoToolsNextTurn)) {
       toolIteration++;
+      final turnTools =
+          forceNoToolsNextTurn ? const <mp.MCPTool>[] : effectiveTools;
+      final bool isForcedNoToolsTurn = forceNoToolsNextTurn;
+      forceNoToolsNextTurn = false;
+
       final assistantEntryId = _newId();
       final assistantMsgId = _newId();
 
@@ -322,10 +346,10 @@ class McpA2uiChatController extends ChangeNotifier {
       final List<mp.LLMToolCall> requestedToolCalls = [];
 
       try {
-        final stream = mp.LLMService.generateStream(
+        final stream = (llmStreamGenerator ?? mp.LLMService.generateStream)(
           config: llmConfig,
           messages: _conversationHistory,
-          tools: effectiveTools,
+          tools: turnTools,
           systemPrompt: effectiveSystemPrompt,
         );
 
@@ -411,8 +435,19 @@ class McpA2uiChatController extends ChangeNotifier {
       }
       notifyListeners();
 
-      if (_cancelled || requestedToolCalls.isEmpty) {
+      if (_cancelled || requestedToolCalls.isEmpty || isForcedNoToolsTurn) {
         break;
+      }
+
+      if (cleanText.isNotEmpty) {
+        if (lastIntermediateText != null &&
+            _isNearDuplicateText(lastIntermediateText, cleanText) &&
+            !hasNewSurface) {
+          _entries.removeWhere((e) => e.id == assistantEntryId);
+          notifyListeners();
+        } else {
+          lastIntermediateText = cleanText;
+        }
       }
 
       // Record tool call assistant messages with matching IDs
@@ -431,12 +466,28 @@ class McpA2uiChatController extends ChangeNotifier {
         _playgroundController?.addMessage(toolCallMsg);
       }
 
-      // Execute tool calls and record tool response messages with matching IDs
+      // Execute tool calls (with duplicate-call loop guard) and record responses
+      bool allDuplicate = requestedToolCalls.isNotEmpty;
       for (final tc in requestedToolCalls) {
         if (_cancelled) break;
 
         final callId = tc.id.isNotEmpty ? tc.id : 'call_${tc.name}_${_newId()}';
-        final toolResult = await _executeTool(tc);
+        final sig = _toolCallSignature(tc.name, tc.arguments);
+        final priorCount = executedToolSignatures[sig] ?? 0;
+
+        final mp.MCPToolResult toolResult;
+        if (priorCount >= 1) {
+          allDuplicate = allDuplicate && true;
+          forceNoToolsNextTurn = true;
+          toolResult = mp.MCPToolResult.text(
+            '[Loop Guard] Tool "${tc.name}" was already executed with identical arguments earlier in this turn. Reuse the previous result from conversation history and immediately render your final A2UI response without calling more tools.',
+          );
+        } else {
+          allDuplicate = false;
+          executedToolSignatures[sig] = 1;
+          toolResult = await _executeTool(tc);
+        }
+
         final toolMsg = mp.ChatMessage(
           id: callId,
           content: toolResult.text,
@@ -449,10 +500,51 @@ class McpA2uiChatController extends ChangeNotifier {
         _conversationHistory.add(toolMsg);
         _playgroundController?.addMessage(toolMsg);
       }
+      if (allDuplicate) {
+        forceNoToolsNextTurn = true;
+      }
     }
 
     _isGenerating = false;
     notifyListeners();
+  }
+
+  static dynamic _canonicalizeJsonValue(dynamic value) {
+    if (value is Map) {
+      final sortedKeys = value.keys.map((k) => k.toString()).toList()..sort();
+      return <String, dynamic>{
+        for (final k in sortedKeys) k: _canonicalizeJsonValue(value[k]),
+      };
+    }
+    if (value is List) {
+      return value.map(_canonicalizeJsonValue).toList();
+    }
+    return value;
+  }
+
+  static String _toolCallSignature(String name, Map<String, dynamic> args) {
+    final canonical = _canonicalizeJsonValue(args);
+    return '$name:${jsonEncode(canonical)}';
+  }
+
+  static String _normalizeForDedupe(String text) {
+    return text.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static bool _isNearDuplicateText(String a, String b) {
+    final na = _normalizeForDedupe(a);
+    final nb = _normalizeForDedupe(b);
+    if (na.isEmpty || nb.isEmpty) return false;
+    if (na == nb) return true;
+    final minLen = na.length < nb.length ? na.length : nb.length;
+    if (minLen >= 40) {
+      final prefixLen = (minLen * 0.8).floor();
+      if (na.startsWith(nb.substring(0, prefixLen)) ||
+          nb.startsWith(na.substring(0, prefixLen))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Extracts top-level JSON objects from text by tracking balanced braces.

@@ -1,11 +1,459 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 
 import '../mcp/local_tools.dart';
 import '../models/models.dart';
+
+/// Default lowercase directory basenames pruned before descending during
+/// workspace searches (`fs_find` and `fs_grep`).
+const Set<String> kDefaultCodingIgnoreDirs = {
+  // VCS
+  '.git',
+  '.svn',
+  '.hg',
+  // AI agents / tools
+  '.thiescoder',
+  '.tealkit',
+  '.tealkitcoder',
+  // IDEs / editors
+  '.idea',
+  '.vscode',
+  '.vs',
+  '.settings',
+  '.eclipse',
+  '.fleet',
+  '.zed',
+  // Temp / cache / trash
+  '.trash',
+  '.cache',
+  '.tmp',
+  '.temp',
+  '.parcel-cache',
+  '.turbo',
+  '.pdm',
+  // Dart / Flutter
+  '.dart_tool',
+  '.pub-cache',
+  '.fvm',
+  '.symlinks',
+  'ephemeral',
+  // JS / TS / Web frameworks
+  'node_modules',
+  '.angular',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.vite',
+  '.output',
+  '.vercel',
+  '.netlify',
+  'bower_components',
+  'jspm_packages',
+  'dist',
+  'out',
+  'coverage',
+  '.nyc_output',
+  // Python
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.tox',
+  '.eggs',
+  // .NET / Java / Rust / C++ / mobile / deps
+  'bin',
+  'obj',
+  'build',
+  'packages',
+  '.gradle',
+  'target',
+  'pods',
+  'deriveddata',
+  '.cxx',
+  'cmake-build-debug',
+  'cmake-build-release',
+  'vendor',
+};
+
+Set<String> _resolveIgnoreDirs(
+  Set<String>? ignoreDirs,
+  Set<String>? extraIgnoreDirs,
+) {
+  final base = ignoreDirs ?? kDefaultCodingIgnoreDirs;
+  final resolved = <String>{
+    for (final entry in base)
+      if (entry.trim().isNotEmpty) entry.trim().toLowerCase(),
+  };
+  if (extraIgnoreDirs != null) {
+    for (final entry in extraIgnoreDirs) {
+      final clean = entry.trim().toLowerCase();
+      if (clean.isNotEmpty) resolved.add(clean);
+    }
+  }
+  return Set<String>.unmodifiable(resolved);
+}
+
+RegExp _globToRegex(String pattern) {
+  if (pattern.isEmpty) return RegExp('.*');
+  final normalized = pattern.replaceAll(r'\', '/');
+  final escaped = RegExp.escape(normalized)
+      .replaceAll(r'\*', '.*')
+      .replaceAll(r'\?', '.');
+  return RegExp('^$escaped\$', caseSensitive: false);
+}
+
+String _decodeTextBytes(List<int> bytes) {
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    try {
+      return latin1.decode(bytes);
+    } catch (_) {
+      return utf8.decode(bytes, allowMalformed: true);
+    }
+  }
+}
+
+List<FileSystemEntity> _listChildrenSorted(Directory dir) {
+  try {
+    final entries = dir.listSync(recursive: false, followLinks: false);
+    entries.sort((a, b) => a.path.compareTo(b.path));
+    return entries;
+  } on FileSystemException {
+    return const [];
+  }
+}
+
+class _FsFindParams {
+  final String workingDirectory;
+  final String targetDir;
+  final String pattern;
+  final int maxResults;
+  final int maxOutputChars;
+  final int timeoutMs;
+  final Set<String> ignoreDirs;
+
+  const _FsFindParams({
+    required this.workingDirectory,
+    required this.targetDir,
+    required this.pattern,
+    required this.maxResults,
+    required this.maxOutputChars,
+    required this.timeoutMs,
+    required this.ignoreDirs,
+  });
+}
+
+class _FsFindResult {
+  final List<String> matches;
+  final bool hitMaxResults;
+  final bool hitOutputCap;
+  final bool timedOut;
+
+  const _FsFindResult({
+    required this.matches,
+    this.hitMaxResults = false,
+    this.hitOutputCap = false,
+    this.timedOut = false,
+  });
+}
+
+_FsFindResult _runFsFindInIsolate(_FsFindParams params) {
+  final reg = _globToRegex(params.pattern);
+  final matches = <String>[];
+  var usedChars = 0;
+  var hitMaxResults = false;
+  var hitOutputCap = false;
+  var timedOut = false;
+
+  final stopwatch = Stopwatch()..start();
+  final stack = <Directory>[Directory(params.targetDir)];
+
+  while (stack.isNotEmpty) {
+    if (stopwatch.elapsedMilliseconds >= params.timeoutMs) {
+      timedOut = true;
+      break;
+    }
+
+    final current = stack.removeLast();
+    final children = _listChildrenSorted(current);
+    final subDirsToVisit = <Directory>[];
+
+    for (final entity in children) {
+      if (stopwatch.elapsedMilliseconds >= params.timeoutMs) {
+        timedOut = true;
+        break;
+      }
+
+      final basename = p.basename(entity.path);
+      final isDir = entity is Directory;
+      if (isDir && params.ignoreDirs.contains(basename.toLowerCase())) {
+        continue;
+      }
+
+      final relative = p
+          .relative(entity.path, from: params.workingDirectory)
+          .replaceAll(r'\', '/');
+
+      if (reg.hasMatch(basename) || reg.hasMatch(relative)) {
+        final formatted = isDir ? '$relative/' : relative;
+        final lineLen = formatted.length + 3; // "  " + "\n"
+        if (matches.isNotEmpty && usedChars + lineLen > params.maxOutputChars) {
+          hitOutputCap = true;
+          break;
+        }
+        matches.add(formatted);
+        usedChars += lineLen;
+
+        if (matches.length >= params.maxResults) {
+          hitMaxResults = true;
+          break;
+        }
+      }
+
+      if (isDir) {
+        subDirsToVisit.add(entity);
+      }
+    }
+
+    if (hitMaxResults || hitOutputCap || timedOut) {
+      break;
+    }
+
+    for (var i = subDirsToVisit.length - 1; i >= 0; i--) {
+      stack.add(subDirsToVisit[i]);
+    }
+  }
+
+  return _FsFindResult(
+    matches: matches,
+    hitMaxResults: hitMaxResults,
+    hitOutputCap: hitOutputCap,
+    timedOut: timedOut,
+  );
+}
+
+class _FsGrepParams {
+  final String workingDirectory;
+  final String targetDir;
+  final String pattern;
+  final String? filePattern;
+  final bool isRegex;
+  final bool caseSensitive;
+  final int contextLines;
+  final int maxResults;
+  final int maxFileSizeBytes;
+  final int maxLineLength;
+  final int maxOutputChars;
+  final int timeoutMs;
+  final Set<String> ignoreDirs;
+  final Set<String> binaryExtensions;
+
+  const _FsGrepParams({
+    required this.workingDirectory,
+    required this.targetDir,
+    required this.pattern,
+    this.filePattern,
+    required this.isRegex,
+    required this.caseSensitive,
+    required this.contextLines,
+    required this.maxResults,
+    required this.maxFileSizeBytes,
+    required this.maxLineLength,
+    required this.maxOutputChars,
+    required this.timeoutMs,
+    required this.ignoreDirs,
+    required this.binaryExtensions,
+  });
+}
+
+class _FsGrepResult {
+  final List<String> outputLines;
+  final int matchCount;
+  final bool hitMaxResults;
+  final bool hitOutputCap;
+  final bool timedOut;
+
+  const _FsGrepResult({
+    required this.outputLines,
+    required this.matchCount,
+    this.hitMaxResults = false,
+    this.hitOutputCap = false,
+    this.timedOut = false,
+  });
+}
+
+String _truncateGrepLine(String line, int maxLineLength) {
+  if (maxLineLength <= 0 || line.length <= maxLineLength) {
+    return line;
+  }
+  return '${line.substring(0, maxLineLength)}… [truncated, ${line.length} chars]';
+}
+
+_FsGrepResult _runFsGrepInIsolate(_FsGrepParams params) {
+  final searchReg = RegExp(
+    params.isRegex ? params.pattern : RegExp.escape(params.pattern),
+    caseSensitive: params.caseSensitive,
+  );
+  final RegExp? fileGlobReg =
+      (params.filePattern != null && params.filePattern!.isNotEmpty)
+      ? _globToRegex(params.filePattern!)
+      : null;
+
+  final outputLines = <String>[];
+  var matchCount = 0;
+  var usedChars = 0;
+  var hitMaxResults = false;
+  var hitOutputCap = false;
+  var timedOut = false;
+
+  bool appendLine(String line) {
+    final addedLen = (outputLines.isEmpty ? 0 : 1) + line.length;
+    if (outputLines.isNotEmpty && usedChars + addedLen > params.maxOutputChars) {
+      hitOutputCap = true;
+      return false;
+    }
+    if (outputLines.isEmpty && line.length > params.maxOutputChars) {
+      final keep = params.maxOutputChars > 32 ? params.maxOutputChars - 32 : params.maxOutputChars;
+      final clipped = '${line.substring(0, keep)}… [output truncated]';
+      outputLines.add(clipped);
+      usedChars = clipped.length;
+      hitOutputCap = true;
+      return false;
+    }
+    outputLines.add(line);
+    usedChars += addedLen;
+    return true;
+  }
+
+  final stopwatch = Stopwatch()..start();
+  final stack = <Directory>[Directory(params.targetDir)];
+
+  while (stack.isNotEmpty) {
+    if (stopwatch.elapsedMilliseconds >= params.timeoutMs) {
+      timedOut = true;
+      break;
+    }
+
+    final current = stack.removeLast();
+    final children = _listChildrenSorted(current);
+    final subDirsToVisit = <Directory>[];
+
+    for (final entity in children) {
+      if (stopwatch.elapsedMilliseconds >= params.timeoutMs) {
+        timedOut = true;
+        break;
+      }
+
+      final basename = p.basename(entity.path);
+      if (entity is Directory) {
+        if (!params.ignoreDirs.contains(basename.toLowerCase())) {
+          subDirsToVisit.add(entity);
+        }
+        continue;
+      }
+      if (entity is! File) continue;
+
+      final ext = p.extension(basename).toLowerCase();
+      if (params.binaryExtensions.contains(ext)) continue;
+
+      final relative = p
+          .relative(entity.path, from: params.workingDirectory)
+          .replaceAll(r'\', '/');
+
+      if (fileGlobReg != null &&
+          !fileGlobReg.hasMatch(basename) &&
+          !fileGlobReg.hasMatch(relative)) {
+        continue;
+      }
+
+      List<int> bytes;
+      try {
+        final size = entity.lengthSync();
+        if (size <= 0 || size > params.maxFileSizeBytes) continue;
+        bytes = entity.readAsBytesSync();
+      } on FileSystemException {
+        continue;
+      } catch (_) {
+        continue;
+      }
+
+      if (bytes.isEmpty) continue;
+      final probeLen = bytes.length < 1024 ? bytes.length : 1024;
+      var isBinary = false;
+      for (var k = 0; k < probeLen; k++) {
+        if (bytes[k] == 0) {
+          isBinary = true;
+          break;
+        }
+      }
+      if (isBinary) continue;
+
+      final textContent = _decodeTextBytes(bytes);
+      final lines = const LineSplitter().convert(textContent);
+      final emittedLines = <int>{};
+
+      for (var lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+        if (!searchReg.hasMatch(lines[lineIdx])) continue;
+
+        matchCount++;
+        if (params.contextLines == 0) {
+          final formatted =
+              '$relative:${lineIdx + 1}: ${_truncateGrepLine(lines[lineIdx], params.maxLineLength)}';
+          if (!appendLine(formatted)) break;
+        } else {
+          final start = (lineIdx - params.contextLines).clamp(
+            0,
+            lines.length - 1,
+          );
+          final end = (lineIdx + params.contextLines).clamp(
+            0,
+            lines.length - 1,
+          );
+          for (var c = start; c <= end; c++) {
+            if (!emittedLines.add(c)) continue;
+            final sep = c == lineIdx ? ':' : '-';
+            final formatted =
+                '$relative$sep${c + 1}$sep ${_truncateGrepLine(lines[c], params.maxLineLength)}';
+            if (!appendLine(formatted)) break;
+          }
+          if (hitOutputCap) break;
+        }
+
+        if (matchCount >= params.maxResults) {
+          hitMaxResults = true;
+          break;
+        }
+      }
+
+      if (hitMaxResults || hitOutputCap || timedOut) {
+        break;
+      }
+    }
+
+    if (hitMaxResults || hitOutputCap || timedOut) {
+      break;
+    }
+
+    for (var i = subDirsToVisit.length - 1; i >= 0; i--) {
+      stack.add(subDirsToVisit[i]);
+    }
+  }
+
+  return _FsGrepResult(
+    outputLines: outputLines,
+    matchCount: matchCount,
+    hitMaxResults: hitMaxResults,
+    hitOutputCap: hitOutputCap,
+    timedOut: timedOut,
+  );
+}
 
 /// Base tool helper providing working directory resolution and normalization.
 abstract class BaseCodingTool extends McpLocalTool {
@@ -31,15 +479,7 @@ abstract class BaseCodingTool extends McpLocalTool {
   /// and malformed byte sequences without throwing FormatException.
   String readFileWithFallback(File file) {
     final bytes = file.readAsBytesSync();
-    try {
-      return utf8.decode(bytes);
-    } on FormatException {
-      try {
-        return latin1.decode(bytes);
-      } catch (_) {
-        return utf8.decode(bytes, allowMalformed: true);
-      }
-    }
+    return _decodeTextBytes(bytes);
   }
 
   /// Safely reads file lines handling multi-encoding fallbacks.
@@ -51,14 +491,39 @@ abstract class BaseCodingTool extends McpLocalTool {
 
 /// Tool: `fs_find` - Find files and directories using glob-like patterns.
 class FsFindTool extends BaseCodingTool {
-  FsFindTool({super.workingDirectory});
+  /// Default ignored directories for `fs_find`.
+  static const Set<String> defaultIgnoreDirs = kDefaultCodingIgnoreDirs;
+
+  /// Default character cap on formatted `fs_find` output (48 KB).
+  static const int defaultMaxOutputChars = 48 * 1024;
+
+  /// Default traversal time budget for `fs_find`.
+  static const Duration defaultTimeout = Duration(seconds: 10);
+
+  /// Directory basenames pruned before descending (lowercased).
+  final Set<String> ignoreDirs;
+
+  /// Maximum output character count before truncating.
+  final int maxOutputChars;
+
+  /// Time budget before returning partial results.
+  final Duration timeout;
+
+  FsFindTool({
+    super.workingDirectory,
+    Set<String>? ignoreDirs,
+    Set<String>? extraIgnoreDirs,
+    this.maxOutputChars = defaultMaxOutputChars,
+    this.timeout = defaultTimeout,
+  }) : ignoreDirs = _resolveIgnoreDirs(ignoreDirs, extraIgnoreDirs);
 
   @override
   String get name => 'fs_find';
 
   @override
   String get description =>
-      'Find files and directories in the workspace matching a pattern (e.g., "*.csproj", "*.dart", "global.json"). Ignores .git, bin, obj, build, and node_modules by default.';
+      'Find files and directories in the workspace matching a pattern (e.g., "*.csproj", "*.dart", "global.json"). '
+      'Prunes build/VCS/agent/cache directories (.git, .thiescoder, .tealkit, node_modules, build, dist, .dart_tool, etc.) by default.';
 
   @override
   Map<String, dynamic> get inputSchema => {
@@ -86,9 +551,12 @@ class FsFindTool extends BaseCodingTool {
   Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
     final pattern = (arguments['pattern'] as String? ?? '').trim();
     final subDir = arguments['directory'] as String?;
-    final maxResults = (arguments['maxResults'] as int?) ?? 50;
+    final rawMax = (arguments['maxResults'] as int?) ?? 50;
+    final maxResults = rawMax <= 0 ? 50 : rawMax;
 
-    final targetDir = subDir != null ? resolvePath(subDir) : workingDirectory;
+    final targetDir = subDir != null && subDir.trim().isNotEmpty
+        ? resolvePath(subDir)
+        : workingDirectory;
     final dir = Directory(targetDir);
 
     if (!dir.existsSync()) {
@@ -103,59 +571,54 @@ class FsFindTool extends BaseCodingTool {
       );
     }
 
-    final ignoreDirs = {
-      '.git',
-      '.dart_tool',
-      'node_modules',
-      'bin',
-      'obj',
-      'build',
-      '.idea',
-      '.vscode',
-    };
-
-    final normalizedPattern = pattern.replaceAll(r'\', '/');
-    final reg = _patternToRegex(normalizedPattern);
-    final matches = <String>[];
-
     try {
-      await for (final entity in dir
-          .list(recursive: true, followLinks: false)
-          .handleError((_) {
-        // Silently skip inaccessible subdirectories (permission denied)
-      })) {
-        final relative = p.relative(entity.path, from: workingDirectory).replaceAll(r'\', '/');
-        final parts = relative.split('/');
-        if (parts.any((segment) => ignoreDirs.contains(segment))) {
-          continue;
-        }
+      final params = _FsFindParams(
+        workingDirectory: workingDirectory,
+        targetDir: targetDir,
+        pattern: pattern.replaceAll(r'\', '/'),
+        maxResults: maxResults,
+        maxOutputChars: maxOutputChars > 0 ? maxOutputChars : defaultMaxOutputChars,
+        timeoutMs: timeout.inMilliseconds > 0
+            ? timeout.inMilliseconds
+            : defaultTimeout.inMilliseconds,
+        ignoreDirs: Set<String>.from(ignoreDirs),
+      );
+      final result = await Isolate.run(() => _runFsFindInIsolate(params));
 
-        final basename = p.basename(entity.path);
-        if (reg.hasMatch(basename) || reg.hasMatch(relative)) {
-          final isDir = entity is Directory ? '/' : '';
-          matches.add('$relative$isDir');
-          if (matches.length >= maxResults) break;
-        }
-      }
-
-      if (matches.isEmpty) {
+      if (result.matches.isEmpty) {
+        final suffix = result.timedOut
+            ? ' Search timed out after ${timeout.inSeconds}s.'
+            : '';
         return MCPToolResult(
           content: [
             MCPContent(
               type: 'text',
-              text: 'No files or directories matching "$pattern" found.',
+              text: 'No files or directories matching "$pattern" found.$suffix',
             ),
           ],
         );
       }
 
+      final buf = StringBuffer(
+        'Found ${result.matches.length} matches:\n${result.matches.map((m) => '  $m').join('\n')}',
+      );
+      if (result.timedOut) {
+        buf.write(
+          '\n\n[Search stopped after ${timeout.inSeconds}s time budget; partial results shown.]',
+        );
+      } else if (result.hitOutputCap) {
+        buf.write(
+          '\n\n[Truncated at ${params.maxOutputChars} chars output cap. Narrow directory or pattern to see more.]',
+        );
+      } else if (result.hitMaxResults) {
+        buf.write(
+          '\n\n[Truncated after $maxResults matches. Refine pattern or directory to see more.]',
+        );
+      }
+
       return MCPToolResult(
         content: [
-          MCPContent(
-            type: 'text',
-            text:
-                'Found ${matches.length} matches:\n${matches.map((m) => '  $m').join('\n')}',
-          ),
+          MCPContent(type: 'text', text: buf.toString()),
         ],
       );
     } catch (e) {
@@ -167,33 +630,15 @@ class FsFindTool extends BaseCodingTool {
       );
     }
   }
-
-  RegExp _patternToRegex(String pattern) {
-    if (pattern.isEmpty) return RegExp('.*');
-    final normalized = pattern.replaceAll(r'\', '/');
-    final escaped = RegExp.escape(normalized)
-        .replaceAll(r'\*', '.*')
-        .replaceAll(r'\?', '.');
-    return RegExp('^$escaped\$', caseSensitive: false);
-  }
 }
 
 /// Tool: `fs_grep` - Search workspace files for text or regex patterns (pure Dart).
 class FsGrepTool extends BaseCodingTool {
-  FsGrepTool({super.workingDirectory});
+  /// Default ignored directories for `fs_grep`.
+  static const Set<String> defaultIgnoreDirs = kDefaultCodingIgnoreDirs;
 
-  static const Set<String> _ignoreDirs = {
-    '.git',
-    '.dart_tool',
-    'node_modules',
-    'bin',
-    'obj',
-    'build',
-    '.idea',
-    '.vscode',
-  };
-
-  static const Set<String> _binaryExtensions = {
+  /// Default binary file extensions skipped without reading.
+  static const Set<String> defaultBinaryExtensions = {
     '.png',
     '.jpg',
     '.jpeg',
@@ -202,10 +647,16 @@ class FsGrepTool extends BaseCodingTool {
     '.bmp',
     '.ico',
     '.pdf',
+    '.docx',
+    '.xlsx',
+    '.pptx',
     '.zip',
     '.tar',
     '.gz',
     '.7z',
+    '.rar',
+    '.xz',
+    '.bz2',
     '.exe',
     '.dll',
     '.so',
@@ -213,12 +664,25 @@ class FsGrepTool extends BaseCodingTool {
     '.a',
     '.o',
     '.obj',
+    '.lib',
+    '.pdb',
     '.class',
     '.jar',
     '.pyc',
     '.wasm',
     '.gguf',
     '.bin',
+    '.hex',
+    '.elf',
+    '.vsix',
+    '.msix',
+    '.apk',
+    '.aab',
+    '.ipa',
+    '.dmg',
+    '.msi',
+    '.deb',
+    '.nupkg',
     '.ttf',
     '.otf',
     '.woff',
@@ -231,7 +695,45 @@ class FsGrepTool extends BaseCodingTool {
     '.db',
     '.sqlite',
     '.sqlite3',
+    '.duckdb',
   };
+
+  /// Default max file size read by `fs_grep` (2 MB).
+  static const int defaultMaxFileSizeBytes = 2 * 1024 * 1024;
+
+  /// Default per-line character limit before truncation.
+  static const int defaultMaxLineLength = 500;
+
+  /// Default character cap on formatted `fs_grep` output (48 KB).
+  static const int defaultMaxOutputChars = 48 * 1024;
+
+  /// Default traversal time budget for `fs_grep`.
+  static const Duration defaultTimeout = Duration(seconds: 15);
+
+  /// Directory basenames pruned before descending (lowercased).
+  final Set<String> ignoreDirs;
+
+  /// Maximum file size in bytes read during grep.
+  final int maxFileSizeBytes;
+
+  /// Maximum characters kept per matching or context line.
+  final int maxLineLength;
+
+  /// Maximum output character count before truncating.
+  final int maxOutputChars;
+
+  /// Time budget before returning partial results.
+  final Duration timeout;
+
+  FsGrepTool({
+    super.workingDirectory,
+    Set<String>? ignoreDirs,
+    Set<String>? extraIgnoreDirs,
+    this.maxFileSizeBytes = defaultMaxFileSizeBytes,
+    this.maxLineLength = defaultMaxLineLength,
+    this.maxOutputChars = defaultMaxOutputChars,
+    this.timeout = defaultTimeout,
+  }) : ignoreDirs = _resolveIgnoreDirs(ignoreDirs, extraIgnoreDirs);
 
   @override
   String get name => 'fs_grep';
@@ -239,7 +741,7 @@ class FsGrepTool extends BaseCodingTool {
   @override
   String get description =>
       'Pure-Dart text and regex search across workspace files (replaces grep / Select-String). '
-      'Skips binary files and build/VCS directories (.git, .dart_tool, node_modules, bin, obj, build).';
+      'Skips binary files, >2 MB files, and build/VCS/agent directories (.git, .thiescoder, .tealkit, node_modules, build, dist, .dart_tool, etc.).';
 
   @override
   ToolRiskLevel get riskLevel => ToolRiskLevel.read;
@@ -321,9 +823,8 @@ class FsGrepTool extends BaseCodingTool {
       );
     }
 
-    final RegExp searchReg;
     try {
-      searchReg = RegExp(
+      RegExp(
         isRegex ? pattern : RegExp.escape(pattern),
         caseSensitive: caseSensitive,
       );
@@ -336,114 +837,56 @@ class FsGrepTool extends BaseCodingTool {
       );
     }
 
-    RegExp? fileGlobReg;
-    if (filePattern != null && filePattern.isNotEmpty) {
-      final normGlob = filePattern.replaceAll(r'\', '/');
-      final escaped = RegExp.escape(normGlob)
-          .replaceAll(r'\*', '.*')
-          .replaceAll(r'\?', '.');
-      fileGlobReg = RegExp('^$escaped\$', caseSensitive: false);
-    }
-
-    final outputLines = <String>[];
-    int matchCount = 0;
-    bool truncated = false;
-
     try {
-      await for (final entity in dir
-          .list(recursive: true, followLinks: false)
-          .handleError((_) {})) {
-        if (entity is! File) continue;
+      final params = _FsGrepParams(
+        workingDirectory: workingDirectory,
+        targetDir: targetDir,
+        pattern: pattern,
+        filePattern: filePattern,
+        isRegex: isRegex,
+        caseSensitive: caseSensitive,
+        contextLines: contextLines,
+        maxResults: maxResults,
+        maxFileSizeBytes: maxFileSizeBytes > 0
+            ? maxFileSizeBytes
+            : defaultMaxFileSizeBytes,
+        maxLineLength: maxLineLength,
+        maxOutputChars: maxOutputChars > 0 ? maxOutputChars : defaultMaxOutputChars,
+        timeoutMs: timeout.inMilliseconds > 0
+            ? timeout.inMilliseconds
+            : defaultTimeout.inMilliseconds,
+        ignoreDirs: Set<String>.from(ignoreDirs),
+        binaryExtensions: Set<String>.from(defaultBinaryExtensions),
+      );
+      final result = await Isolate.run(() => _runFsGrepInIsolate(params));
 
-        final relative = p
-            .relative(entity.path, from: workingDirectory)
-            .replaceAll(r'\', '/');
-        final parts = relative.split('/');
-        if (parts.any((segment) => _ignoreDirs.contains(segment))) {
-          continue;
-        }
-
-        final basename = p.basename(entity.path);
-        if (fileGlobReg != null &&
-            !fileGlobReg.hasMatch(basename) &&
-            !fileGlobReg.hasMatch(relative)) {
-          continue;
-        }
-
-        final ext = p.extension(basename).toLowerCase();
-        if (_binaryExtensions.contains(ext)) continue;
-
-        List<int> headBytes;
-        try {
-          final bytes = entity.readAsBytesSync();
-          if (bytes.isEmpty) continue;
-          final probeLen = bytes.length < 1024 ? bytes.length : 1024;
-          bool isBinary = false;
-          for (int k = 0; k < probeLen; k++) {
-            if (bytes[k] == 0) {
-              isBinary = true;
-              break;
-            }
-          }
-          if (isBinary) continue;
-          headBytes = bytes;
-        } catch (_) {
-          continue;
-        }
-
-        String textContent;
-        try {
-          textContent = utf8.decode(headBytes);
-        } on FormatException {
-          try {
-            textContent = latin1.decode(headBytes);
-          } catch (_) {
-            textContent = utf8.decode(headBytes, allowMalformed: true);
-          }
-        }
-
-        final lines = const LineSplitter().convert(textContent);
-        final emittedLines = <int>{};
-
-        for (int lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-          if (!searchReg.hasMatch(lines[lineIdx])) continue;
-
-          matchCount++;
-          if (contextLines == 0) {
-            outputLines.add('$relative:${lineIdx + 1}: ${lines[lineIdx]}');
-          } else {
-            final start = (lineIdx - contextLines).clamp(0, lines.length - 1);
-            final end = (lineIdx + contextLines).clamp(0, lines.length - 1);
-            for (int c = start; c <= end; c++) {
-              if (!emittedLines.add(c)) continue;
-              final sep = c == lineIdx ? ':' : '-';
-              outputLines.add('$relative$sep${c + 1}$sep ${lines[c]}');
-            }
-          }
-
-          if (matchCount >= maxResults) {
-            truncated = true;
-            break;
-          }
-        }
-
-        if (truncated) break;
-      }
-
-      if (matchCount == 0) {
+      if (result.matchCount == 0) {
+        final suffix = result.timedOut
+            ? ' Search timed out after ${timeout.inSeconds}s.'
+            : '';
         return MCPToolResult(
           content: [
             MCPContent(
               type: 'text',
-              text: 'No matches found for "$pattern".',
+              text: 'No matches found for "$pattern".$suffix',
             ),
           ],
         );
       }
 
-      final buf = StringBuffer(outputLines.join('\n'));
-      if (truncated) {
-        buf.write('\n\n[Truncated after $maxResults matches. Refine pattern or directory to see more.]');
+      final buf = StringBuffer(result.outputLines.join('\n'));
+      if (result.timedOut) {
+        buf.write(
+          '\n\n[Search stopped after ${timeout.inSeconds}s time budget; partial results shown.]',
+        );
+      } else if (result.hitOutputCap) {
+        buf.write(
+          '\n\n[Truncated at ${params.maxOutputChars} chars output cap. Refine pattern or directory to see more.]',
+        );
+      } else if (result.hitMaxResults) {
+        buf.write(
+          '\n\n[Truncated after $maxResults matches. Refine pattern or directory to see more.]',
+        );
       }
 
       return MCPToolResult(
@@ -1531,15 +1974,29 @@ class FsDeleteTool extends BaseCodingTool {
 
 /// Helper factory for creating standard coding tools for agents.
 class CodingTools {
+  /// Default ignored directories shared across workspace search tools.
+  static const Set<String> defaultIgnoreDirs = kDefaultCodingIgnoreDirs;
+
   /// Instantiates all standard coding tools bound to [workingDirectory] and
-  /// optional [shell] for [TerminalExecTool].
+  /// optional [shell] for [TerminalExecTool], plus optional [ignoreDirs] or
+  /// [extraIgnoreDirs] overrides for [FsFindTool] and [FsGrepTool].
   static List<McpLocalTool> createAll({
     String? workingDirectory,
     String? shell,
+    Set<String>? ignoreDirs,
+    Set<String>? extraIgnoreDirs,
   }) =>
       [
-        FsFindTool(workingDirectory: workingDirectory),
-        FsGrepTool(workingDirectory: workingDirectory),
+        FsFindTool(
+          workingDirectory: workingDirectory,
+          ignoreDirs: ignoreDirs,
+          extraIgnoreDirs: extraIgnoreDirs,
+        ),
+        FsGrepTool(
+          workingDirectory: workingDirectory,
+          ignoreDirs: ignoreDirs,
+          extraIgnoreDirs: extraIgnoreDirs,
+        ),
         FsListDirTool(workingDirectory: workingDirectory),
         FsReadFileTool(workingDirectory: workingDirectory),
         FsWriteFileTool(workingDirectory: workingDirectory),

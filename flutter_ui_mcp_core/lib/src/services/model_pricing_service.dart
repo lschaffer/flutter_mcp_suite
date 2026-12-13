@@ -178,6 +178,13 @@ class ModelPricingService {
     return false;
   }
 
+  /// Returns true only when [config] should query a custom OpenAI-compatible
+  /// host's `/models` endpoint for pricing metadata.
+  static bool shouldQueryHostModelsEndpoint(LlmConfig config) {
+    return config.provider == LlmProvider.openaiCompatible &&
+        config.baseUrl.trim().isNotEmpty;
+  }
+
   /// Resolves the live price for an LLM model dynamically.
   static Future<ModelPriceInfo> fetchPrice(LlmConfig config) async {
     final rawModel = config.model.trim();
@@ -208,8 +215,8 @@ class ModelPricingService {
       return cached.priceInfo;
     }
 
-    // 3. Query host generic /models endpoint (e.g. OpenAI-compatible host)
-    if (config.baseUrl.trim().isNotEmpty) {
+    // 3. Query host generic /models endpoint (custom OpenAI-compatible hosts only)
+    if (shouldQueryHostModelsEndpoint(config)) {
       try {
         final hostPrice = await _queryHostModelsEndpoint(config);
         if (hostPrice != null) {

@@ -5,6 +5,9 @@ An interactive AI Agent chat and execution widget for Flutter — connect to any
 > [!TIP]
 > A full working multiplatform app **Tealkit** based on the features of this suite is available in Play Store, App Store, and Windows Store. See [github.com/lschaffer/tealkit](https://github.com/lschaffer/tealkit).
 
+> [!NOTE]
+> **🌐 Live WebAssembly Demo:** Try [`flutter_ui_mcp`](https://tealkit.dev/flutter_mcp_suite/flutter_ui_mcp) directly in your browser (just add your API key in Settings — all requests run directly from your browser).
+
 ---
 
 ## ✨ Features
@@ -27,7 +30,7 @@ An interactive AI Agent chat and execution widget for Flutter — connect to any
 - **Cross-platform** – Works on Android, iOS, Web, macOS, Windows, and Linux.
 
 > [!NOTE]
-> For dynamic generative UI rendering via Google's GenUI (`A2UI`) protocol, see the dedicated [`flutter_genui_mcp`](https://pub.dev/packages/flutter_genui_mcp) package.
+> For dynamic generative UI rendering via Google's Agent-to-User Interface (`A2UI`) protocol, see the dedicated [`flutter_a2ui_mcp`](https://pub.dev/packages/flutter_a2ui_mcp) package.
 
 ---
 

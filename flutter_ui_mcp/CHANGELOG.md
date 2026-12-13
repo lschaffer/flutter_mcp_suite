@@ -1,3 +1,19 @@
+## 1.5.30
+
+* **Attachment Extractor Pass-Through & Documentation (`flutter_ui_mcp_widget.dart`, `README.md`)**:
+  * Added optional `attachmentTextExtractor` parameter on `McpPlayground` forwarding to `PlaygroundController.attachmentTextExtractor` for binary `.pdf` / `.docx` extraction.
+  * Added live WebAssembly demo link (`https://tealkit.dev/flutter_mcp_suite/flutter_ui_mcp`) to `README.md` and updated the companion A2UI reference link.
+* **Synchronized Suite Upgrade**:
+  * Upgraded `flutter_ui_mcp_core` (`^1.5.30`).
+
+## 1.5.29
+
+* **Pending Multimodal Preview & WebAssembly Showcase Fixes (`flutter_ui_mcp_widget.dart`, `example/`)**:
+  * Updated `_buildPendingPartCard` to render `ImagePart.resolvedBytes` thumbnails instead of a generic `Part 1` puzzle icon for base64-backed images.
+  * Guarded `dart:io` / `Platform.environment` with `kIsWeb` across Flutter example `env_loader.dart` helpers and `example_device_diagnostics`, removed hardcoded fallback LLM profiles when `.env` is absent, fixed `coi-serviceworker.js` error handling, fixed `example_multimodal_vision` package asset loading + valid fallback PNG, and updated example defaults to 2026 models.
+* **Synchronized Suite & Dependency Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.24`), `flutter_ui_mcp_core` (`^1.5.29`), and `openai_dart` (`^14.0.0`).
+
 ## 1.5.28
 
 * **Synchronized Suite Upgrade**:

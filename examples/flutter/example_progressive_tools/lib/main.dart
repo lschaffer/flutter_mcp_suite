@@ -69,7 +69,7 @@ class _ProgressiveToolsScreenState extends State<ProgressiveToolsScreen> {
     // Load initial LLM configuration if configured in .env
     final initialLlm = LlmConfig(
       provider: EnvLoader.getProvider(),
-      model: EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-4o'),
+      model: EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-5.2'),
       apiKey: EnvLoader.get('LLM_API_KEY'),
       baseUrl: EnvLoader.get('LLM_URL'),
     );

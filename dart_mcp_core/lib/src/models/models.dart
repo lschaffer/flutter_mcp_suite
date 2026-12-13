@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
@@ -930,6 +931,19 @@ class ImagePart extends ChatContentPart {
         url: json['url'] as String?,
         mimeType: json['mimeType'] as String? ?? 'image/png',
       );
+
+  /// Returns raw image bytes from [bytes] or by decoding [base64] if present.
+  Uint8List? get resolvedBytes {
+    if (bytes != null && bytes!.isNotEmpty) return bytes;
+    final raw = base64?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = base64Decode(raw);
+      return decoded.isNotEmpty ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 class DocumentPart extends ChatContentPart {
@@ -982,6 +996,19 @@ class AudioPart extends ChatContentPart {
         base64: json['base64'] as String?,
         mimeType: json['mimeType'] as String? ?? 'audio/mp3',
       );
+
+  /// Returns raw audio bytes from [bytes] or by decoding [base64] if present.
+  Uint8List? get resolvedBytes {
+    if (bytes != null && bytes!.isNotEmpty) return bytes;
+    final raw = base64?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = base64Decode(raw);
+      return decoded.isNotEmpty ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 class ChatMessage {
@@ -995,6 +1022,7 @@ class ChatMessage {
   final String? toolName;
   final Map<String, dynamic>? toolArguments;
   final MCPToolResult? toolResult;
+  final String? thoughtSignature;
 
   // Attachments & Multimodal Parts
   final List<MessageAttachment>? attachments;
@@ -1009,6 +1037,7 @@ class ChatMessage {
     this.toolName,
     this.toolArguments,
     this.toolResult,
+    this.thoughtSignature,
     this.attachments,
     this.parts,
   });
@@ -1068,6 +1097,7 @@ class ChatMessage {
     String? toolName,
     Map<String, dynamic>? toolArguments,
     MCPToolResult? toolResult,
+    String? thoughtSignature,
     List<MessageAttachment>? attachments,
     List<ChatContentPart>? parts,
   }) {
@@ -1080,6 +1110,7 @@ class ChatMessage {
       toolName: toolName ?? this.toolName,
       toolArguments: toolArguments ?? this.toolArguments,
       toolResult: toolResult ?? this.toolResult,
+      thoughtSignature: thoughtSignature ?? this.thoughtSignature,
       attachments: attachments ?? this.attachments,
       parts: parts ?? this.parts,
     );
@@ -1094,6 +1125,7 @@ class ChatMessage {
     if (toolName != null) 'toolName': toolName,
     if (toolArguments != null) 'toolArguments': toolArguments,
     if (toolResult != null) 'toolResult': toolResult!.toJson(),
+    if (thoughtSignature != null) 'thoughtSignature': thoughtSignature,
     if (attachments != null)
       'attachments': attachments!.map((a) => a.toJson()).toList(),
     if (parts != null)
@@ -1120,6 +1152,7 @@ class ChatMessage {
       toolResult: json['toolResult'] != null
           ? MCPToolResult.fromJson(json['toolResult'])
           : null,
+      thoughtSignature: json['thoughtSignature'] as String?,
       attachments: json['attachments'] != null
           ? (json['attachments'] as List)
                 .map((a) => MessageAttachment.fromJson(a))

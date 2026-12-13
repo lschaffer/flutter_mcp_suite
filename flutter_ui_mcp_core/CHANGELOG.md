@@ -1,3 +1,24 @@
+## 1.5.30
+
+* **PDF / DOCX Attachment Text Extraction Hook (`playground_controller.dart`)**:
+  * Added pluggable `PlaygroundController.attachmentTextExtractor` (`Future<String?> Function(MessageAttachment attachment)?`) callback so host apps can extract plain text from non-text binary attachments (`.pdf`, `.docx`, `.xlsx`, etc.) without bundling native PDF/Office dependencies into `flutter_ui_mcp_core`.
+  * Extracted text is persisted as a `DocumentPart` on `userMsg.parts` and injected cleanly into `[Attached File: ...]` prompt blocks for **all** LLM providers (including non-multimodal `isMultiModal == false` models) without duplication, while preserving standalone `DocumentPart` entries when `isMultiModal == false`.
+  * Appends an explicit fallback notice (`[Attached binary file: <name> (<mime>) — text extraction unavailable]`) instead of silently dropping unextracted binary attachments.
+* **Official API Pricing CORS Fix (`model_pricing_service.dart`)**:
+  * Restricted `ModelPricingService` host `/models` pricing queries to `LlmProvider.openaiCompatible`, preventing spurious browser CORS errors (e.g. `https://api.anthropic.com/models`) for official API providers (`claude`, `gemini`, `openai`, `mistral`).
+
+## 1.5.29
+
+* **LLM Settings & Profiles UX (`llm_config_form.dart`, `llm_profiles_tab.dart`)**:
+  * Added `defaultBaseUrlForProvider` / `baseUrlHintForProvider`, enabled editable Base Endpoint URL for all API providers, and reset URL + cleared Model Name and pricing/fetched caches on provider switch (empty URL + generic hint for `ollama` and `openaiCompatible`).
+  * Defaulted **+ Add LLM** to `LlmProvider.openaiCompatible` with empty URL and model, guarded `initState` silent model auto-fetch to only run when an API key or local endpoint is present, and updated 2026 model presets.
+* **Multimodal Previews, MIME Normalization & Low-GPU Benchmark Progress (`image_optimizer.dart`, `playground_controller.dart`, `chat_bubble.dart`, `eval_controller.dart`, `eval_benchmark_dialog.dart`)**:
+  * Added `ImageOptimizer.detectMimeType` and updated `PlaygroundController.sendMessage` so downscaled and base64 images emit accurate `mimeType` values matching actual magic bytes.
+  * Updated `ChatBubble` image previews and lightbox dialog to render `ImagePart.resolvedBytes` (supporting `ImagePart.fromBase64`).
+  * Made `EvalBenchmarkDialog` listen reactively to `EvalController` (`liveResults`, `completedCount`, `currentTaskId`) and display low-GPU `SteppedThinkingSpinner` indicators and a static progress bar (replacing `CircularProgressIndicator` / `LinearProgressIndicator`) while benchmarks execute.
+* **Synchronized Suite & Dependency Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.24`) and `openai_dart` (`^14.0.0`).
+
 ## 1.5.28
 
 * **Synchronized Suite Upgrade**:

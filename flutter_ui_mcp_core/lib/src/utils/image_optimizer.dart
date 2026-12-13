@@ -16,6 +16,46 @@ class ImageOptimizer {
     return clean.startsWith('image/');
   }
 
+  /// Detects actual image MIME type from magic bytes, falling back to [fallback].
+  static String detectMimeType(
+    Uint8List bytes, {
+    String fallback = 'image/png',
+  }) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return 'image/jpeg';
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38) {
+      return 'image/gif';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    final cleanFallback = fallback.trim().toLowerCase();
+    return cleanFallback.isNotEmpty ? cleanFallback : 'image/png';
+  }
+
   /// Downscales [inputBytes] so that neither width nor height exceeds [maxDimension],
   /// preserving the original aspect ratio.
   ///

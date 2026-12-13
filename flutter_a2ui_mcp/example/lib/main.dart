@@ -151,7 +151,7 @@ enum A2uiMcpDemo {
     icon: Icons.speed_rounded,
     badge: 'AI Ops',
     examplePrompts: [
-      'Compare latency, throughput, and costs between GPT-5, Claude 4.5 Sonnet, and Gemini 3.8 Flash.',
+      'Compare latency, throughput, and costs between GPT-5.2, Claude 4.6 Sonnet, and Gemini 3.8 Flash.',
       'Generate monthly cost projection for 15M input tokens and 4M output tokens across top models.',
       'Recommend intelligent model routing rules to optimize cost for classification while preserving accuracy.',
     ],
@@ -164,7 +164,7 @@ enum A2uiMcpDemo {
     badge: 'Benchmarks',
     examplePrompts: [
       'Run MMLU and HumanEval benchmark comparison between open-source and proprietary models.',
-      'Render 5-axis radar chart evaluating reasoning, coding, math, tool-use, and instruction-following.',
+      'Run benchmark and render 5-axis radar chart comparing GPT-5.2, Claude 4.6 Sonnet, Gemini 3.8 Flash, and DeepSeek V3 on reasoning, coding, math, tool-use, and instruction-following.',
       'Plot latency vs cost scatter chart with pareto frontier for current model portfolio.',
     ],
   ),

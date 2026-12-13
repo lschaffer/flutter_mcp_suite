@@ -4,6 +4,9 @@ Pluggable on-device embedded LLM engine for the **Flutter MCP Suite** (`flutter_
 
 By isolating `llamadart` into this dedicated companion package, developers who only need cloud LLMs (OpenAI, Anthropic Claude, Gemini) or external local servers (Ollama, LM Studio) can keep their core Flutter apps lightweight without native C++ compilation tools or heavy binary footprints.
 
+> [!NOTE]
+> **🌐 Live WebAssembly Demo:** Try [`flutter_ui_mcp_embedded`](https://tealkit.dev/examples/flutter_mcp_suite/flutter_ui_mcp_embedded) directly in your browser to download and run quantized `.gguf` models (like `SmolLM2 135M`) completely client-side via WASM/WebGPU!
+
 ---
 
 ## 🚀 Quick Start
@@ -16,8 +19,8 @@ In your application's `pubspec.yaml`:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_ui_mcp: ^1.5.9
-  flutter_ui_mcp_embedded: ^1.5.9
+  flutter_ui_mcp: ^1.5.30
+  flutter_ui_mcp_embedded: ^1.5.33
 ```
 
 ### 2. Register the Driver

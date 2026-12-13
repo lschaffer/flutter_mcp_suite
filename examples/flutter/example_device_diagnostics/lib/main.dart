@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:flutter_ui_mcp/flutter_ui_mcp.dart';
 import 'env_loader.dart';
@@ -67,7 +68,7 @@ class DiagnosticsPlaygroundScreen extends StatelessWidget {
     // Load initial LLM configuration if configured in .env
     final initialLlm = LlmConfig(
       provider: EnvLoader.getProvider(),
-      model: EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-4o'),
+      model: EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-5.2'),
       apiKey: EnvLoader.get('LLM_API_KEY'),
       baseUrl: EnvLoader.get('LLM_URL'),
     );
@@ -217,15 +218,22 @@ class GetDeviceTelemetryTool extends McpLocalTool {
 
   @override
   Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
-    final telemetry = {
-      'os': Platform.operatingSystem,
-      'os_version': Platform.operatingSystemVersion,
-      'processor_count': Platform.numberOfProcessors,
-      'hostname': Platform.localHostname,
-      'locale': Platform.localeName,
-      'dart_version': Platform.version.split(' ').first,
-      'timestamp': DateTime.now().toUtc().toIso8601String(),
-    };
+    final telemetry = kIsWeb
+        ? {
+            'os': 'web',
+            'os_version': 'Browser',
+            'platform': 'Flutter Web (WASM)',
+            'timestamp': DateTime.now().toUtc().toIso8601String(),
+          }
+        : {
+            'os': Platform.operatingSystem,
+            'os_version': Platform.operatingSystemVersion,
+            'processor_count': Platform.numberOfProcessors,
+            'hostname': Platform.localHostname,
+            'locale': Platform.localeName,
+            'dart_version': Platform.version.split(' ').first,
+            'timestamp': DateTime.now().toUtc().toIso8601String(),
+          };
     return MCPToolResult(
       content: [MCPContent(type: 'text', text: jsonEncode(telemetry))],
     );

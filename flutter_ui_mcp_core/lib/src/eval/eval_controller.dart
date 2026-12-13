@@ -5,9 +5,12 @@ import 'package:dart_mcp_core/dart_mcp_core.dart';
 /// State and execution controller for running agent evaluation benchmarks in Flutter.
 class EvalController extends ChangeNotifier {
   final List<EvalTask> _tasks = [];
+  final List<EvalResult> _liveResults = [];
   EvalReport? _lastReport;
   bool _isEvaluating = false;
   double _progress = 0.0;
+  int _completedCount = 0;
+  String? _currentTaskId;
   String? _currentTaskName;
   String? _errorMessage;
 
@@ -20,9 +23,12 @@ class EvalController extends ChangeNotifier {
   }
 
   List<EvalTask> get tasks => List.unmodifiable(_tasks);
+  List<EvalResult> get liveResults => List.unmodifiable(_liveResults);
   EvalReport? get lastReport => _lastReport;
   bool get isEvaluating => _isEvaluating;
   double get progress => _progress;
+  int get completedCount => _completedCount;
+  String? get currentTaskId => _currentTaskId;
   String? get currentTaskName => _currentTaskName;
   String? get errorMessage => _errorMessage;
 
@@ -82,6 +88,10 @@ class EvalController extends ChangeNotifier {
 
     _isEvaluating = true;
     _progress = 0.0;
+    _completedCount = 0;
+    _liveResults.clear();
+    _currentTaskId = _tasks.first.id;
+    _currentTaskName = _tasks.first.name;
     _errorMessage = null;
     notifyListeners();
 
@@ -98,7 +108,6 @@ class EvalController extends ChangeNotifier {
       engine.setAgents([agent]);
 
       final runner = EvalRunner(defaultGrader: grader ?? const ExactMatchGrader());
-      int completed = 0;
 
       final report = await runner.runSuite(
         suiteName: suiteName,
@@ -107,14 +116,22 @@ class EvalController extends ChangeNotifier {
         agentKey: agent.key,
         customGrader: grader,
         onTaskCompleted: (task, result) {
-          completed++;
-          _progress = completed / _tasks.length;
-          _currentTaskName = task.name;
+          _liveResults.add(result);
+          _completedCount++;
+          _progress = _completedCount / _tasks.length;
+          if (_completedCount < _tasks.length) {
+            _currentTaskId = _tasks[_completedCount].id;
+            _currentTaskName = _tasks[_completedCount].name;
+          } else {
+            _currentTaskId = null;
+            _currentTaskName = null;
+          }
           notifyListeners();
         },
       );
 
       _lastReport = report;
+      _currentTaskId = null;
       _currentTaskName = null;
       return report;
     } catch (e) {
@@ -122,6 +139,7 @@ class EvalController extends ChangeNotifier {
       return null;
     } finally {
       _isEvaluating = false;
+      _currentTaskId = null;
       _currentTaskName = null;
       notifyListeners();
     }

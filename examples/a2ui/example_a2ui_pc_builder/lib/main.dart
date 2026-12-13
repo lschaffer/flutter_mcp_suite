@@ -1609,9 +1609,9 @@ class PcBuilderMainScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final provider = EnvLoader.getProvider();
     final initialLlm = LlmConfig(
-      provider: provider != LlmProvider.none ? provider : LlmProvider.mistral,
+      provider: provider,
       apiKey: EnvLoader.get('LLM_API_KEY'),
-      model: EnvLoader.get('LLM_MODEL', defaultValue: 'mistral-medium-latest'),
+      model: EnvLoader.get('LLM_MODEL', defaultValue: 'mistral-large-latest'),
       baseUrl: EnvLoader.get(
         'LLM_URL',
         defaultValue: 'https://api.mistral.ai/v1',

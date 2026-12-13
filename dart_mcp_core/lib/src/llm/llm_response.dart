@@ -9,11 +9,16 @@ class LLMToolCall {
   /// The input parameters mapped as arguments for the tool execution.
   final Map<String, dynamic> arguments;
 
+  /// Optional opaque thought signature (base64-encoded) returned by Gemini
+  /// thinking models that must be echoed back in multi-turn tool call history.
+  final String? thoughtSignature;
+
   /// Creates a new [LLMToolCall] instance.
   const LLMToolCall({
     required this.id,
     required this.name,
     required this.arguments,
+    this.thoughtSignature,
   });
 }
 

@@ -1,3 +1,18 @@
+## 1.5.33
+
+* **WebAssembly / WebGPU Example Support & `hf://` URL Loading (`embedded_llm_adapter.dart`, `example/`)**:
+  * Enabled `hf://` model URI loading alongside `http://` and `https://` in `EmbeddedLlmAdapter.initialize` when `LlamaBackend.supportsUrlLoading` is available.
+  * Added Flutter Web target + `llamadart` `v0.1.103` WebGPU/WASM bridge setup and quick-select Hugging Face GGUF presets (`SmolLM2 135M`, `Qwen2.5 0.5B`) in `example/`, verified end-to-end in Chrome WebAssembly.
+  * Added live WebAssembly demo link (`https://tealkit.dev/examples/flutter_mcp_suite/flutter_ui_mcp_embedded`) to `README.md`.
+* **Synchronized Suite Upgrade**:
+  * Aligned `flutter_ui_mcp_core` (`^1.5.30`).
+
+## 1.5.32
+
+* **Upgrade `llamadart` to `^0.28.0` & Synchronized Suite Upgrade**:
+  * Upgraded `llamadart` dependency from `^0.27.1` to `^0.28.0` (native `llama.cpp v1.1.1-4`, LiteRT-LM `v0.20.2`, WebGPU bridge `v0.1.103`; verified full compatibility with `EmbeddedLlmAdapter` and `examples/dart/embedded_example`).
+  * Aligned `dart_mcp_core` (`^1.5.24`) and `flutter_ui_mcp_core` (`^1.5.29`).
+
 ## 1.5.31
 
 * **Synchronized Suite Upgrade**:

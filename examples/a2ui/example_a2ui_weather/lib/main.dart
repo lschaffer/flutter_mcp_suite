@@ -1165,7 +1165,7 @@ class A2uiWeatherScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final configuredProvider = EnvLoader.getProvider();
-    final initialModel = EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-4o');
+    final initialModel = EnvLoader.get('LLM_MODEL', defaultValue: 'gpt-5.2');
 
     final initialLlm = LlmConfig(
       provider: configuredProvider,

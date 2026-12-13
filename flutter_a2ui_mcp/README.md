@@ -4,6 +4,9 @@ An interactive, dynamic **A2UI & Agentic MCP Widget** for Flutter.
 
 `flutter_a2ui_mcp` brings together Google's **A2UI** (`Agent-to-User Interface`, successor to `GenUI`), the **Model Context Protocol (MCP)**, and native Dart tools. It enables LLMs to emit structured UI components and render rich, interactive Flutter widgets directly in the conversation flow, while retaining full agentic tool-calling capabilities and live state inspection.
 
+> [!NOTE]
+> **🌐 Live WebAssembly Demo:** Try [`flutter_a2ui_mcp`](https://tealkit.dev/flutter_mcp_suite/flutter_a2ui_mcp) directly in your browser across 11 A2UI showcases (Travel Planner, Weather Copilot, Agent Swarm, Benchmark Lab, and more).
+
 ---
 
 ## ✨ Features

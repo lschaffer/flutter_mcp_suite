@@ -1,5 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_ui_mcp_core/flutter_ui_mcp_core.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
@@ -590,6 +593,46 @@ void main() {
 
       expect(controller.selectedLlmId, equals('llm_mistral_2'));
     });
+
+    testWidgets(
+      'tapping Add LLM defaults to OpenAI Compatible with empty URL and model and no error toast',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        EmbeddedLlmRegistry.unregister();
+
+        final controller = PlaygroundController(
+          storageDelegate: _TestStorageDelegate(),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: LlmProfilesTab(controller: controller),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Add LLM'));
+        await tester.pumpAndSettle();
+
+        final dropdown = tester.widget<DropdownButtonFormField<LlmProvider>>(
+          find.byType(DropdownButtonFormField<LlmProvider>),
+        );
+        expect(dropdown.initialValue, equals(LlmProvider.openaiCompatible));
+
+        final textFields = tester.widgetList<TextField>(
+          find.byType(TextField),
+        );
+        final baseUrlField = textFields.firstWhere(
+          (f) => f.decoration?.labelText == 'Base Endpoint URL (optional)',
+        );
+        expect(baseUrlField.controller?.text, isEmpty);
+
+        expect(find.text('Select or search model...'), findsOneWidget);
+        expect(find.byType(SnackBar), findsNothing);
+      },
+    );
   });
 
   group('WorkflowSaveDialog & Progressive Tool Selection Tests', () {
@@ -1023,6 +1066,576 @@ void main() {
       controller.dispose();
     });
   });
+
+  group('LlmConfigForm Base Endpoint URL defaults and resets', () {
+    testWidgets(
+      'pre-fills editable default URL and hintText for openai, claude, gemini, and mistral',
+      (tester) async {
+        final expectedDefaults = <LlmProvider, String>{
+          LlmProvider.openai: 'https://api.openai.com/v1',
+          LlmProvider.claude: 'https://api.anthropic.com',
+          LlmProvider.gemini:
+              'https://generativelanguage.googleapis.com/v1beta',
+          LlmProvider.mistral: 'https://api.mistral.ai/v1',
+        };
+
+        for (final entry in expectedDefaults.entries) {
+          final modelCtrl = TextEditingController();
+          final apiKeyCtrl = TextEditingController();
+          final baseUrlCtrl = TextEditingController();
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: LlmConfigForm(
+                    provider: entry.key,
+                    onProviderChanged: (_) {},
+                    modelCtrl: modelCtrl,
+                    apiKeyCtrl: apiKeyCtrl,
+                    baseUrlCtrl: baseUrlCtrl,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          expect(baseUrlCtrl.text, equals(entry.value));
+          final urlFieldFinder = find.byWidgetPredicate(
+            (w) => w is TextField && w.controller == baseUrlCtrl,
+          );
+          expect(urlFieldFinder, findsOneWidget);
+          final textField = tester.widget<TextField>(urlFieldFinder);
+          expect(textField.decoration?.hintText, equals(entry.value));
+
+          await tester.enterText(urlFieldFinder, 'https://custom.proxy.local/v1');
+          expect(baseUrlCtrl.text, equals('https://custom.proxy.local/v1'));
+
+          modelCtrl.dispose();
+          apiKeyCtrl.dispose();
+          baseUrlCtrl.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'switching providers clears model and resets edited URL to default URL or empty generic hint',
+      (tester) async {
+        var provider = LlmProvider.openai;
+        final modelCtrl = TextEditingController(text: 'mistral-medium-latest');
+        final apiKeyCtrl = TextEditingController();
+        final baseUrlCtrl = TextEditingController();
+
+        Future<void> selectProvider(LlmProvider target) async {
+          await tester.tap(find.byType(DropdownButtonFormField<LlmProvider>));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(target.displayName).last);
+          await tester.pumpAndSettle();
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                return Scaffold(
+                  body: SingleChildScrollView(
+                    child: LlmConfigForm(
+                      provider: provider,
+                      onProviderChanged: (val) {
+                        setState(() => provider = val);
+                      },
+                      modelCtrl: modelCtrl,
+                      apiKeyCtrl: apiKeyCtrl,
+                      baseUrlCtrl: baseUrlCtrl,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(baseUrlCtrl.text, equals('https://api.openai.com/v1'));
+
+        // Edit to a custom URL before switching providers.
+        final urlFieldFinder = find.byWidgetPredicate(
+          (w) => w is TextField && w.controller == baseUrlCtrl,
+        );
+        await tester.enterText(urlFieldFinder, 'https://my-custom-gateway/v1');
+        expect(baseUrlCtrl.text, equals('https://my-custom-gateway/v1'));
+
+        await selectProvider(LlmProvider.gemini);
+        expect(modelCtrl.text, isEmpty);
+        expect(
+          baseUrlCtrl.text,
+          equals('https://generativelanguage.googleapis.com/v1beta'),
+        );
+        expect(
+          tester.widget<TextField>(urlFieldFinder).decoration?.hintText,
+          equals('https://generativelanguage.googleapis.com/v1beta'),
+        );
+
+        modelCtrl.text = 'gemini-2.5-flash';
+        await selectProvider(LlmProvider.claude);
+        expect(modelCtrl.text, isEmpty);
+        expect(baseUrlCtrl.text, equals('https://api.anthropic.com'));
+        expect(
+          tester.widget<TextField>(urlFieldFinder).decoration?.hintText,
+          equals('https://api.anthropic.com'),
+        );
+
+        modelCtrl.text = 'claude-sonnet-4-6';
+        await selectProvider(LlmProvider.openaiCompatible);
+        expect(modelCtrl.text, isEmpty);
+        expect(baseUrlCtrl.text, isEmpty);
+        final genericHint =
+            tester.widget<TextField>(urlFieldFinder).decoration?.hintText ?? '';
+        expect(genericHint, contains('https://api.example.com/v1'));
+        expect(genericHint.toLowerCase(), isNot(contains('hetzner')));
+
+        // Edit custom URL and model on openaiCompatible, then switch to Ollama -> both reset.
+        modelCtrl.text = 'qwen2.5-7b-instruct';
+        await tester.enterText(urlFieldFinder, 'http://127.0.0.1:8080/v1');
+        await selectProvider(LlmProvider.ollama);
+        expect(modelCtrl.text, isEmpty);
+        expect(baseUrlCtrl.text, isEmpty);
+        expect(
+          tester.widget<TextField>(urlFieldFinder).decoration?.hintText,
+          equals(LlmConfigForm.baseUrlHintForProvider(LlmProvider.ollama)),
+        );
+
+        modelCtrl.dispose();
+        apiKeyCtrl.dispose();
+        baseUrlCtrl.dispose();
+      },
+    );
+
+    testWidgets(
+      'preserves pre-existing custom baseUrl on init and allows editing it',
+      (tester) async {
+        final modelCtrl = TextEditingController(text: 'gpt-4o');
+        final apiKeyCtrl = TextEditingController(text: 'sk-test');
+        final baseUrlCtrl = TextEditingController(
+          text: 'https://gateway.internal.example/openai/v1',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: LlmConfigForm(
+                  provider: LlmProvider.openai,
+                  onProviderChanged: (_) {},
+                  modelCtrl: modelCtrl,
+                  apiKeyCtrl: apiKeyCtrl,
+                  baseUrlCtrl: baseUrlCtrl,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          baseUrlCtrl.text,
+          equals('https://gateway.internal.example/openai/v1'),
+        );
+
+        final urlFieldFinder = find.byWidgetPredicate(
+          (w) => w is TextField && w.controller == baseUrlCtrl,
+        );
+        await tester.enterText(
+          urlFieldFinder,
+          'https://gateway.internal.example/openai/v2',
+        );
+        expect(
+          baseUrlCtrl.text,
+          equals('https://gateway.internal.example/openai/v2'),
+        );
+
+        modelCtrl.dispose();
+        apiKeyCtrl.dispose();
+        baseUrlCtrl.dispose();
+      },
+    );
+  });
+
+  group('EvalBenchmarkDialog live low-GPU progress', () {
+    testWidgets(
+      'shows SteppedThinkingSpinner and live task progress without CircularProgressIndicator while running',
+      (tester) async {
+        final completer = Completer<void>();
+        LLMService.clearCache();
+        LLMService.httpClientFactory = () => _DelayedEvalHttpClient(completer);
+        addTearDown(() {
+          if (!completer.isCompleted) completer.complete();
+          LLMService.httpClientFactory = null;
+          LLMService.clearCache();
+        });
+
+        final controller = PlaygroundController(
+          storageDelegate: _TestStorageDelegate(),
+          initialLlmConfig: const LlmConfig(
+            provider: LlmProvider.openai,
+            model: 'gpt-4o-mini',
+            apiKey: 'sk-eval-test',
+          ),
+        );
+        controller.evalController
+          ..clearTasks()
+          ..addTask(
+            const EvalTask(
+              id: 't-1',
+              name: 'Sanity Check',
+              prompt: 'Reply with OK',
+              expectedOutput: 'OK',
+            ),
+          );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: EvalBenchmarkDialog(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(SteppedThinkingSpinner), findsNothing);
+        expect(find.text('Run Benchmark'), findsOneWidget);
+
+        await tester.tap(find.text('Run Benchmark'));
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // While in flight: low-GPU SteppedThinkingSpinner + progress banner + Running... label; zero 60 FPS spinners.
+        expect(find.byType(SteppedThinkingSpinner), findsAtLeastNWidgets(2));
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(find.textContaining('Evaluating 1 / 1: Sanity Check'), findsOneWidget);
+        expect(find.text('Running...'), findsOneWidget);
+        expect(find.text('Evaluating Benchmark...'), findsOneWidget);
+
+        completer.complete();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SteppedThinkingSpinner), findsNothing);
+        expect(find.text('100.0%'), findsOneWidget);
+        expect(find.text('1 / 1'), findsOneWidget);
+        expect(find.text('Run Benchmark'), findsOneWidget);
+
+        controller.dispose();
+      },
+    );
+
+    test(
+      'ModelPricingService skips /models host query for official API providers',
+      () {
+        expect(
+          ModelPricingService.shouldQueryHostModelsEndpoint(
+            const LlmConfig(
+              provider: LlmProvider.claude,
+              model: 'claude-opus-4-8',
+              apiKey: 'test',
+              baseUrl: 'https://api.anthropic.com',
+            ),
+          ),
+          isFalse,
+        );
+        expect(
+          ModelPricingService.shouldQueryHostModelsEndpoint(
+            const LlmConfig(
+              provider: LlmProvider.gemini,
+              model: 'gemini-3.8-flash',
+              apiKey: 'test',
+              baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            ),
+          ),
+          isFalse,
+        );
+        expect(
+          ModelPricingService.shouldQueryHostModelsEndpoint(
+            const LlmConfig(
+              provider: LlmProvider.openai,
+              model: 'gpt-5.2',
+              apiKey: 'test',
+              baseUrl: 'https://api.openai.com/v1',
+            ),
+          ),
+          isFalse,
+        );
+        expect(
+          ModelPricingService.shouldQueryHostModelsEndpoint(
+            const LlmConfig(
+              provider: LlmProvider.mistral,
+              model: 'mistral-large-latest',
+              apiKey: 'test',
+              baseUrl: 'https://api.mistral.ai/v1',
+            ),
+          ),
+          isFalse,
+        );
+        expect(
+          ModelPricingService.shouldQueryHostModelsEndpoint(
+            const LlmConfig(
+              provider: LlmProvider.openaiCompatible,
+              model: 'zai-org/GLM-5.3-Flash',
+              apiKey: 'test',
+              baseUrl: '',
+            ),
+          ),
+          isFalse,
+        );
+        expect(
+          ModelPricingService.shouldQueryHostModelsEndpoint(
+            const LlmConfig(
+              provider: LlmProvider.openaiCompatible,
+              model: 'zai-org/GLM-5.3-Flash',
+              apiKey: 'test',
+              baseUrl: 'https://api.deepinfra.com/v1/openai',
+            ),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    group('Binary Document Attachment Extraction Tests', () {
+      test(
+        'sendMessage invokes attachmentTextExtractor for PDF and injects text for non-multimodal models without duplicating',
+        () async {
+          final capturedBodies = <String>[];
+          LLMService.clearCache();
+          LLMService.httpClientFactory =
+              () => _CapturingChatHttpClient(capturedBodies);
+          addTearDown(() {
+            LLMService.httpClientFactory = null;
+            LLMService.clearCache();
+          });
+
+          SharedPreferences.setMockInitialValues({});
+          var extractorCalls = 0;
+          final controller = PlaygroundController(
+            storageDelegate: _TestStorageDelegate(),
+            initialLlmConfig: const LlmConfig(
+              provider: LlmProvider.openai,
+              apiKey: 'test-key-pdf-1',
+              model: 'gpt-4o-mini',
+              isMultiModal: false,
+            ),
+            attachmentTextExtractor: (att) async {
+              extractorCalls++;
+              if (att.name == 'quarterly_report.pdf') {
+                return 'Q4 revenue grew 24% YoY to \$12.4M.';
+              }
+              return null;
+            },
+          );
+          addTearDown(controller.dispose);
+
+          final pdfBytes = Uint8List.fromList(utf8.encode('%PDF-1.4 fake'));
+          await controller.sendMessage(
+            'Summarize the attached report',
+            attachments: [
+              MessageAttachment(
+                id: 'att-pdf-1',
+                name: 'quarterly_report.pdf',
+                path: '/tmp/quarterly_report.pdf',
+                mimeType: 'application/pdf',
+                bytes: pdfBytes,
+                size: pdfBytes.length,
+              ),
+            ],
+          );
+
+          expect(extractorCalls, 1);
+
+          final userMsg = controller.messages.firstWhere(
+            (m) => m.role == ChatRole.user,
+          );
+          final docParts = (userMsg.parts ?? []).whereType<DocumentPart>();
+          expect(docParts, hasLength(1));
+          expect(docParts.first.fileName, 'quarterly_report.pdf');
+          expect(
+            docParts.first.textContent,
+            'Q4 revenue grew 24% YoY to \$12.4M.',
+          );
+
+          expect(capturedBodies, isNotEmpty);
+          final sentJson = capturedBodies.last;
+          expect(sentJson, contains('[Attached File: quarterly_report.pdf]'));
+          expect(sentJson, contains('Q4 revenue grew 24% YoY to \$12.4M.'));
+          // Extracted content should not be emitted a second time via DocumentPart
+          expect(
+            'Q4 revenue grew 24%'.allMatches(sentJson).length,
+            equals(1),
+          );
+        },
+      );
+
+      test(
+        'sendMessage appends unavailable notice when no attachmentTextExtractor is registered',
+        () async {
+          final capturedBodies = <String>[];
+          LLMService.clearCache();
+          LLMService.httpClientFactory =
+              () => _CapturingChatHttpClient(capturedBodies);
+          addTearDown(() {
+            LLMService.httpClientFactory = null;
+            LLMService.clearCache();
+          });
+
+          SharedPreferences.setMockInitialValues({});
+          final controller = PlaygroundController(
+            storageDelegate: _TestStorageDelegate(),
+            initialLlmConfig: const LlmConfig(
+              provider: LlmProvider.openai,
+              apiKey: 'test-key-pdf-2',
+              model: 'gpt-4o-mini',
+              isMultiModal: false,
+            ),
+          );
+          addTearDown(controller.dispose);
+
+          final pdfBytes = Uint8List.fromList(utf8.encode('%PDF-1.4 binary'));
+          await controller.sendMessage(
+            'Check this PDF',
+            attachments: [
+              MessageAttachment(
+                id: 'att-pdf-2',
+                name: 'manual.pdf',
+                path: '/tmp/manual.pdf',
+                mimeType: 'application/pdf',
+                bytes: pdfBytes,
+                size: pdfBytes.length,
+              ),
+            ],
+          );
+
+          expect(capturedBodies, isNotEmpty);
+          expect(
+            capturedBodies.last,
+            contains(
+              '[Attached binary file: manual.pdf (application/pdf) — text extraction unavailable]',
+            ),
+          );
+        },
+      );
+
+      test(
+        'standalone DocumentPart in pendingParts is preserved when isMultiModal is false',
+        () async {
+          final capturedBodies = <String>[];
+          LLMService.clearCache();
+          LLMService.httpClientFactory =
+              () => _CapturingChatHttpClient(capturedBodies);
+          addTearDown(() {
+            LLMService.httpClientFactory = null;
+            LLMService.clearCache();
+          });
+
+          SharedPreferences.setMockInitialValues({});
+          final controller = PlaygroundController(
+            storageDelegate: _TestStorageDelegate(),
+            initialLlmConfig: const LlmConfig(
+              provider: LlmProvider.openai,
+              apiKey: 'test-key-doc-3',
+              model: 'gpt-4o-mini',
+              isMultiModal: false,
+            ),
+          );
+          addTearDown(controller.dispose);
+
+          controller.addPendingPart(
+            const DocumentPart(
+              fileName: 'notes.docx',
+              mimeType:
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              textContent: 'Action item: upgrade runtime before release.',
+            ),
+          );
+          await controller.sendMessage('Review the action item');
+
+          expect(capturedBodies, isNotEmpty);
+          expect(capturedBodies.last, contains('notes.docx'));
+          expect(
+            capturedBodies.last,
+            contains('Action item: upgrade runtime before release.'),
+          );
+        },
+      );
+    });
+  });
+}
+
+class _DelayedEvalHttpClient extends http.BaseClient {
+  final Completer<void> gate;
+
+  _DelayedEvalHttpClient(this.gate);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    await gate.future;
+    final body = jsonEncode({
+      'id': 'chatcmpl-eval',
+      'object': 'chat.completion',
+      'created': 1700000000,
+      'model': 'gpt-4o-mini',
+      'choices': [
+        {
+          'index': 0,
+          'message': {'role': 'assistant', 'content': 'OK'},
+          'finish_reason': 'stop',
+        },
+      ],
+      'usage': {
+        'prompt_tokens': 10,
+        'completion_tokens': 2,
+        'total_tokens': 12,
+      },
+    });
+    return http.StreamedResponse(
+      Stream.value(utf8.encode(body)),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
+}
+
+class _CapturingChatHttpClient extends http.BaseClient {
+  final List<String> capturedBodies;
+
+  _CapturingChatHttpClient(this.capturedBodies);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final reqBytes = await request.finalize().toBytes();
+    capturedBodies.add(utf8.decode(reqBytes, allowMalformed: true));
+    final body = jsonEncode({
+      'id': 'chatcmpl-capture',
+      'object': 'chat.completion',
+      'created': 1700000000,
+      'model': 'gpt-4o-mini',
+      'choices': [
+        {
+          'index': 0,
+          'message': {'role': 'assistant', 'content': 'Processed document.'},
+          'finish_reason': 'stop',
+        },
+      ],
+      'usage': {
+        'prompt_tokens': 10,
+        'completion_tokens': 3,
+        'total_tokens': 13,
+      },
+    });
+    return http.StreamedResponse(
+      Stream.value(utf8.encode(body)),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
 }
 
 class _GeneratingPlaygroundController extends PlaygroundController {

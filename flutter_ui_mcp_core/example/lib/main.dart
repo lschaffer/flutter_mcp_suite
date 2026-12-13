@@ -31,7 +31,7 @@ class CoreShowcasePage extends StatefulWidget {
 
 class _CoreShowcasePageState extends State<CoreShowcasePage> {
   LlmProvider _selectedProvider = LlmProvider.openai;
-  final TextEditingController _modelCtrl = TextEditingController(text: 'gpt-4o');
+  final TextEditingController _modelCtrl = TextEditingController(text: 'gpt-5.2');
   final TextEditingController _apiKeyCtrl = TextEditingController();
   final TextEditingController _baseUrlCtrl = TextEditingController();
 

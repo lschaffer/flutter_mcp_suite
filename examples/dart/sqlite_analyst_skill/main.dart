@@ -69,7 +69,7 @@ Future<void> main() async {
   final llmConfig = LlmConfig(
     provider: provider,
     apiKey: env['LLM_API_KEY'] ?? '',
-    model: env['LLM_MODEL'] ?? 'gpt-4o-mini',
+    model: env['LLM_MODEL'] ?? 'gpt-5-mini',
     baseUrl: env['LLM_URL'] ?? '',
     useNativeToolCall: true,
   );

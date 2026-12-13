@@ -146,6 +146,11 @@ class McpPlayground extends StatefulWidget {
   /// Optional list of initial LLM profile configurations. Empty is allowed.
   final List<LlmConfig>? initialLlmConfigs;
 
+  /// Optional callback to extract plain text from non-text binary
+  /// attachments (e.g. `.pdf`, `.docx`) before sending to the LLM.
+  final Future<String?> Function(MessageAttachment attachment)?
+      attachmentTextExtractor;
+
   /// Creates a new [McpPlayground] widget instance.
   const McpPlayground({
     super.key,
@@ -185,6 +190,7 @@ class McpPlayground extends StatefulWidget {
     this.showEmptyChatState,
     this.emptyChatBuilder,
     this.inputController,
+    this.attachmentTextExtractor,
   });
 
   /// Optional custom decoration (e.g. background image or color) for the chat message view.
@@ -289,6 +295,9 @@ class _McpPlaygroundState extends State<McpPlayground> {
         _controller.systemPromptTemplates = widget.systemPromptTemplates;
       }
       _controller.showSystemPromptTemplates = widget.showSystemPromptTemplates;
+      if (widget.attachmentTextExtractor != null) {
+        _controller.attachmentTextExtractor = widget.attachmentTextExtractor;
+      }
     } else {
       _controller = PlaygroundController(
         initialLlmConfig: widget.initialLlmConfig,
@@ -300,6 +309,7 @@ class _McpPlaygroundState extends State<McpPlayground> {
         progressiveMcpDiscovery: widget.progressiveMcpDiscovery,
         systemPromptTemplates: widget.systemPromptTemplates,
         showSystemPromptTemplates: widget.showSystemPromptTemplates,
+        attachmentTextExtractor: widget.attachmentTextExtractor,
       );
     }
     _controller.messageContentBuilder = widget.messageContentBuilder;
@@ -2326,9 +2336,10 @@ class _McpPlaygroundState extends State<McpPlayground> {
 
   Widget _buildPendingPartCard(int idx, ChatContentPart part, ThemeData theme) {
     Widget content;
-    if (part is ImagePart && part.bytes != null) {
+    final imgBytes = part is ImagePart ? part.resolvedBytes : null;
+    if (imgBytes != null && imgBytes.isNotEmpty) {
       content = Image.memory(
-        part.bytes!,
+        imgBytes,
         width: 72,
         height: 72,
         fit: BoxFit.cover,
@@ -2336,7 +2347,9 @@ class _McpPlaygroundState extends State<McpPlayground> {
           child: Icon(Icons.broken_image, size: 24),
         ),
       );
-    } else if (part is ImagePart && part.url != null) {
+    } else if (part is ImagePart &&
+        part.url != null &&
+        part.url!.isNotEmpty) {
       content = Image.network(
         part.url!,
         width: 72,
@@ -2349,7 +2362,10 @@ class _McpPlaygroundState extends State<McpPlayground> {
     } else {
       IconData icon = Icons.extension_outlined;
       String label = 'Part ${idx + 1}';
-      if (part is DocumentPart) {
+      if (part is ImagePart) {
+        icon = Icons.image_outlined;
+        label = 'Image';
+      } else if (part is DocumentPart) {
         icon = Icons.description_outlined;
         label = part.fileName.isNotEmpty ? part.fileName : 'Document';
       } else if (part is AudioPart) {

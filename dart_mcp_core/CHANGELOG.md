@@ -1,3 +1,21 @@
+## 1.5.24
+
+- **Non-Blocking Isolate-Backed `FsGrepTool` & `FsFindTool` (`coding_tools.dart`, `coding_tools_stub.dart`)**:
+  - Executes workspace traversal, byte reading, UTF-8/Latin-1 decoding, and regex matching in `Isolate.run(...)` via top-level helpers (`_runFsFindInIsolate`, `_runFsGrepInIsolate`) so heavy disk I/O never blocks the Flutter UI isolate.
+  - Replaced `dir.list(recursive: true)` with an explicit `List<Directory>` stack using `listSync(recursive: false, followLinks: false)` that prunes ignored directories **before** descending while still allowing searches inside ignored folders when explicitly targeted via `directory:` (e.g. `directory: '.thiescoder'`).
+  - Expanded `defaultIgnoreDirs` (`kDefaultCodingIgnoreDirs`, shared across `FsFindTool`, `FsGrepTool`, and `CodingTools`) with `.thiescoder`, `.tealkit`, `.tealkitcoder`, `.svn`, `.hg`, `.vs`, `.settings`, `.pdm`, `.trash`, `.angular`, `.next`, `.nuxt`, `dist`, `out`, `__pycache__`, `.venv`, `venv`, `packages`, `.gradle`, `target`, `pods`, `deriveddata`, `vendor`, etc.; added optional `ignoreDirs` and `extraIgnoreDirs` parameters on `FsFindTool`, `FsGrepTool`, and `CodingTools.createAll`; synced `coding_tools_stub.dart` for Web/WASM compatibility.
+  - Expanded `FsGrepTool.defaultBinaryExtensions` (`.docx`, `.xlsx`, `.pptx`, `.lib`, `.pdb`, `.hex`, `.elf`, `.vsix`, `.msix`, `.apk`, `.aab`, `.ipa`, `.dmg`, `.msi`, `.deb`, `.nupkg`, `.duckdb`, etc.) and added pre-read `maxFileSizeBytes` (`2 MB`), per-line `maxLineLength` (`500` chars), `maxOutputChars` (`48 KB`), and safety time budgets (`15 s` / `10 s`).
+- **Anthropic, OpenAI & Gemini Provider Fixes (`llm_service.dart`, `llm_response.dart`, `models.dart`, `agents_engine.dart`)**:
+  - **Anthropic**: legacy `2023-06-01` API version header, `/v1` base URL normalization, `'anthropic-dangerous-direct-browser-access': 'true'` Web CORS header, upfront sampling omission (`temperature`/`top_p`/`top_k`) for Claude 4.7+/5.x+ models plus 1-shot HTTP 400 retry fallback for unversioned aliases.
+  - **OpenAI**: reasoning model detection (`o1`, `o3`, `o4`, `gpt-5`), `max_completion_tokens` usage, sampling omission on reasoning models (except `gpt-5*` with `reasoningEffort: 'none'`), and `/v1` base URL normalization.
+  - **Gemini (`googleai_dart ^14.0.0`)**: header auth (`x-goog-api-key`), `/v1` vs `/v1beta` resolution, `models/` prefix stripping, Gemini 2.5 `thinkingBudget` vs Gemini 3+ `thinkingLevel`, zero-parameter tool schema omission, tool response role `'user'`, `usageMetadata` mapping, `FunctionCallPart.thoughtSignature` capture & echo (with `'skip_thought_signature_validator'` fallback), and bounded 3-attempt retry on transient HTTP `503`/`429`.
+- **Multimodal `ChatMessage.parts` Forwarding & Magic-Byte MIME Sniffing (`llm_service.dart`, `models.dart`)**:
+  - Added `resolvedBytes` getters on `ImagePart` and `AudioPart`.
+  - Updated Anthropic (`_buildAnthropicMessages` shared by `_generateAnthropic` and `_streamAnthropic`), Gemini (`_buildGeminiRequest`), and OpenAI (`_buildOpenAiChatMessages`) to forward `ImagePart`, `DocumentPart`, and `AudioPart` from `msg.parts` with magic-byte MIME detection and deduplication against `msg.attachments`, while preserving `msg.content` when `msg.parts` has no `TextPart`.
+- **Upgrade `openai_dart` to `^14.0.0` (`llm_service.dart`)**:
+  - Upgraded `openai_dart` (`^13.0.0` → `^14.0.0`) after reviewing `MIGRATION.md`, and updated `_streamOpenAIWithClient` to check `choice.finishReasonValue` alongside `choice.finishReason` for non-standard OpenAI-compatible finish tokens.
+- **Unit Tests**: Added `test/anthropic_provider_test.dart`, `test/openai_gemini_provider_test.dart`, and `test/coding_tools_fs_test.dart`.
+
 ## 1.5.23
 
 - **Early Stream Stop on Complete Textual Tool Call (`_streamOpenAIWithClient`)**:

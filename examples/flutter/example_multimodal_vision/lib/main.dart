@@ -50,11 +50,14 @@ class MultimodalVisionScreen extends StatefulWidget {
 class _MultimodalVisionScreenState extends State<MultimodalVisionScreen> {
   late final PlaygroundController _controller;
 
-  // Valid 64x64 blue PNG icon encoded as base64
+  // Valid 128x128 blue UI wireframe PNG fallback encoded as base64
   static const String _samplePngBase64 =
-      'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAACXBIWXMAAAsTAAALEwEAmpwYAAAA'
-      'B3RJTUUH6AoTEhkY7hC9jAAAAChJREFUeNrtwTEBAAAAwqD1T20ND6AAAAAAAAAAAAAAAAAAAAAA'
-      '4M0AB9AAATa7UjUAAAAASUVORK5CYII=';
+      'iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAABGElEQVR42u3dsQ3CMBBA0TOiYQmz'
+      'SAqzAQulYqCwQZoswhS0dChVpEg2CfB+n+aezooUZFIuQ2i7DkYAAIAAABAAAAIAQAAACAAAAQCg'
+      '9h3XPvAYr6a23PlytwGOIDU6gt51t6fxzZv6kw1wBAkAAAEAIAAABACAAAAQAAACAEAAAAgAAAEA'
+      'IAAABAAAACMAAEAAAAgAAAEAIAAABACAAAAQAAACAEAAAAgAAAEAIAAABACAAAAQAAACAEAA4v+u'
+      'r4/aF7l/RdUv7bcBjiAAAgBAAAAIAAABACAAAAQAgAAAEAAAAhA+yoe/m7cBAAQAgAAA0A5eQ3/4'
+      'B6A2AIA+VcplMAUbAEAAAAgAAAEAIAAABACAAABQ416I3w8jMMep1wAAAABJRU5ErkJggg==';
 
   static const String _systemPrompt = '''
 You are a Staff QA & Mobile Accessibility Specialist.
@@ -81,25 +84,40 @@ When analyzing UI bug screenshots:
     super.dispose();
   }
 
+  Future<Uint8List?> _loadSampleScreenshotBytes() async {
+    const candidates = [
+      'assets/sample_checkout_ui.jpg',
+      'packages/example_multimodal_vision/assets/sample_checkout_ui.jpg',
+    ];
+    for (final key in candidates) {
+      try {
+        final byteData = await rootBundle.load(key);
+        return byteData.buffer.asUint8List();
+      } catch (_) {}
+    }
+    return null;
+  }
+
   Future<void> _stageScreenshot() async {
-    try {
-      final byteData = await rootBundle.load('assets/sample_checkout_ui.jpg');
-      final bytes = byteData.buffer.asUint8List();
+    final bytes = await _loadSampleScreenshotBytes();
+    if (bytes != null) {
       _controller.addPendingPart(
         ImagePart.fromBytes(bytes, mimeType: 'image/jpeg'),
       );
-    } catch (_) {
-      _controller.addPendingPart(
-        ImagePart.fromBase64(_samplePngBase64, mimeType: 'image/png'),
-      );
+      return;
     }
+    _controller.addPendingPart(
+      ImagePart.fromBytes(
+        base64Decode(_samplePngBase64),
+        mimeType: 'image/png',
+      ),
+    );
   }
 
   Future<void> _copySampleImageToClipboard() async {
     try {
-      final byteData = await rootBundle.load('assets/sample_checkout_ui.jpg');
-      final bytes = byteData.buffer.asUint8List();
-      if (!kIsWeb && Platform.isWindows) {
+      final bytes = await _loadSampleScreenshotBytes();
+      if (!kIsWeb && Platform.isWindows && bytes != null) {
         final tempFile = File('${Directory.systemTemp.path}/sample_checkout_ui.jpg');
         await tempFile.writeAsBytes(bytes);
         final script = '''
@@ -130,6 +148,16 @@ Add-Type -AssemblyName System.Drawing
           );
         }
         return;
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Use "+ UI Screenshot" to attach the sample image directly, or press Ctrl+V to paste from your clipboard.',
+            ),
+            duration: Duration(seconds: 3),
+          ),
+        );
       }
     } catch (e) {
       debugPrint('Error copying sample to clipboard: $e');

@@ -1,7 +1,5 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:http/http.dart' as http;
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 import '../services/foundry/foundry_process.dart';
 import '../services/model_pricing_service.dart';
@@ -26,6 +24,35 @@ class LlmConfigForm extends StatefulWidget {
     required this.baseUrlCtrl,
   });
 
+  /// Returns the default base endpoint URL for hosted providers with a fixed
+  /// canonical API endpoint, or an empty string for user-hosted/custom ones.
+  static String defaultBaseUrlForProvider(LlmProvider provider) {
+    switch (provider) {
+      case LlmProvider.openai:
+        return 'https://api.openai.com/v1';
+      case LlmProvider.claude:
+        return 'https://api.anthropic.com';
+      case LlmProvider.gemini:
+        return 'https://generativelanguage.googleapis.com/v1beta';
+      case LlmProvider.mistral:
+        return 'https://api.mistral.ai/v1';
+      case LlmProvider.ollama:
+      case LlmProvider.openaiCompatible:
+      case LlmProvider.embedded:
+      case LlmProvider.none:
+        return '';
+    }
+  }
+
+  /// Returns the hint text shown in the Base Endpoint URL field for [provider].
+  static String baseUrlHintForProvider(LlmProvider provider) {
+    final defaultUrl = defaultBaseUrlForProvider(provider);
+    if (defaultUrl.isNotEmpty) {
+      return defaultUrl;
+    }
+    return 'e.g. https://api.example.com/v1 or http://localhost:11434/api';
+  }
+
   @override
   State<LlmConfigForm> createState() => _LlmConfigFormState();
 }
@@ -43,24 +70,30 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
 
   final Map<LlmProvider, List<String>> _defaultModels = const {
     LlmProvider.openai: [
-      'o3-mini',
-      'gpt-4.5-preview',
+      'gpt-5.2',
+      'gpt-5',
+      'gpt-5-mini',
+      'gpt-4.1',
+      'gpt-4.1-mini',
       'gpt-4o',
       'gpt-4o-mini',
-      'o1',
+      'o4-mini',
+      'o3-mini',
     ],
     LlmProvider.claude: [
-      'claude-3-7-sonnet',
-      'claude-3-5-sonnet-latest',
-      'claude-3-5-haiku-latest',
-      'claude-3-opus-latest',
+      'claude-haiku-5-5',
+      'claude-opus-4-7',
+      'claude-sonnet-4-6',
+      'claude-opus-4-6',
+      'claude-haiku-4-5',
     ],
     LlmProvider.gemini: [
-      'gemini-3.7-flash',
-      'gemini-3.7-pro',
+      'gemini-3.8-flash',
+      'gemini-3.8-pro',
+      'gemini-3-flash-preview',
+      'gemini-3-pro-preview',
       'gemini-2.5-flash',
       'gemini-2.5-pro',
-      'gemini-2.0-flash',
     ],
     LlmProvider.mistral: [
       'mistral-large-latest',
@@ -96,11 +129,14 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
       }
     });
     _refreshCurrentPriceAsync();
+    final trimmedUrl = widget.baseUrlCtrl.text.trim().toLowerCase();
+    final isLocalUrl =
+        trimmedUrl.contains('localhost') || trimmedUrl.contains('127.0.0.1');
     if (_fetchedModels.isEmpty &&
-        (widget.baseUrlCtrl.text.trim().isNotEmpty ||
-            widget.apiKeyCtrl.text.trim().isNotEmpty ||
-            widget.provider == LlmProvider.ollama)) {
-      _fetchAvailableModels();
+        (widget.apiKeyCtrl.text.trim().isNotEmpty ||
+            widget.provider == LlmProvider.ollama ||
+            isLocalUrl)) {
+      _fetchAvailableModels(silent: true);
     }
   }
 
@@ -145,8 +181,12 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
         lower.contains('vl') ||
         lower.contains('image') ||
         lower.contains('4o') ||
+        lower.contains('gpt-4.1') ||
+        lower.contains('gpt-5') ||
+        lower.contains('o3') ||
+        lower.contains('o4') ||
         lower.contains('gemini') ||
-        lower.contains('claude-3') ||
+        lower.contains('claude-') ||
         lower.contains('pixtral');
   }
 
@@ -373,16 +413,19 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
   }
 
   Future<void> _applyDefaultBaseUrlIfNeeded() async {
-    if (widget.provider == LlmProvider.ollama &&
-        widget.baseUrlCtrl.text.trim().isEmpty) {
-      widget.baseUrlCtrl.text = 'http://localhost:11434/api';
+    if (widget.baseUrlCtrl.text.trim().isEmpty) {
+      final defaultUrl = LlmConfigForm.defaultBaseUrlForProvider(
+        widget.provider,
+      );
+      if (defaultUrl.isNotEmpty) {
+        widget.baseUrlCtrl.text = defaultUrl;
+      }
     }
   }
 
   bool get showBaseUrl {
-    return widget.provider == LlmProvider.ollama ||
-        widget.provider == LlmProvider.openaiCompatible ||
-        widget.provider == LlmProvider.mistral;
+    return widget.provider != LlmProvider.none &&
+        widget.provider != LlmProvider.embedded;
   }
 
   Future<void> _testLlmConnection() async {
@@ -461,7 +504,7 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
     }
   }
 
-  Future<List<String>> _fetchAvailableModels() async {
+  Future<List<String>> _fetchAvailableModels({bool silent = false}) async {
     if (_fetchingModels) return _fetchedModels;
     setState(() => _fetchingModels = true);
     try {
@@ -471,37 +514,24 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
       final List<String> list = [];
 
       if (provider == LlmProvider.ollama) {
-        final base = (baseUrl.isEmpty ? 'http://localhost:11434' : baseUrl)
-            .replaceAll(RegExp(r'/+$'), '');
-        final tagsBase = base.endsWith('/api') ? base : '$base/api';
-        final url = Uri.parse('$tagsBase/tags');
-        final headers = apiKey.isNotEmpty
-            ? {'Authorization': 'Bearer $apiKey'}
-            : <String, String>{};
-        final resp = await http
-            .get(url, headers: headers)
-            .timeout(const Duration(seconds: 10));
-        if (resp.statusCode >= 200 && resp.statusCode < 300) {
-          final data = jsonDecode(resp.body) as Map<String, dynamic>;
-          final fetched = (data['models'] as List<dynamic>? ?? [])
-              .map((m) => (m as Map<String, dynamic>)['name'] as String? ?? '')
-              .where((n) => n.isNotEmpty)
-              .toList();
-          list.addAll(fetched);
-        }
+        list.addAll(
+          await LLMService.fetchModels(
+            LlmConfig(
+              provider: provider,
+              model: '',
+              apiKey: apiKey,
+              baseUrl: baseUrl,
+            ),
+          ),
+        );
       } else {
         var resolvedBaseUrl = baseUrl;
-        if (resolvedBaseUrl.isEmpty) {
-          if (provider == LlmProvider.openai) {
-            resolvedBaseUrl = 'https://api.openai.com/v1';
-          } else if (provider == LlmProvider.mistral) {
-            resolvedBaseUrl = 'https://api.mistral.ai/v1';
-          } else if (provider == LlmProvider.openaiCompatible &&
-              defaultTargetPlatform == TargetPlatform.windows) {
-            final activeFoundry = await getFoundryActiveUrl();
-            if (activeFoundry != null) {
-              resolvedBaseUrl = activeFoundry;
-            }
+        if (resolvedBaseUrl.isEmpty &&
+            provider == LlmProvider.openaiCompatible &&
+            defaultTargetPlatform == TargetPlatform.windows) {
+          final activeFoundry = await getFoundryActiveUrl();
+          if (activeFoundry != null) {
+            resolvedBaseUrl = activeFoundry;
           }
         }
 
@@ -516,24 +546,17 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
           }
         }
 
-        if (list.isEmpty && resolvedBaseUrl.isNotEmpty) {
-          final base = resolvedBaseUrl.replaceAll(RegExp(r'/+$'), '');
-          final url = Uri.parse('$base/models');
-          final headers = {
-            'Accept': 'application/json',
-            if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
-          };
-          final resp = await http
-              .get(url, headers: headers)
-              .timeout(const Duration(seconds: 10));
-          if (resp.statusCode >= 200 && resp.statusCode < 300) {
-            final data = jsonDecode(resp.body) as Map<String, dynamic>;
-            final fetched = (data['data'] as List<dynamic>? ?? [])
-                .map((m) => (m as Map<String, dynamic>)['id'] as String? ?? '')
-                .where((n) => n.isNotEmpty)
-                .toList();
-            list.addAll(fetched);
-          }
+        if (list.isEmpty) {
+          list.addAll(
+            await LLMService.fetchModels(
+              LlmConfig(
+                provider: provider,
+                model: '',
+                apiKey: apiKey,
+                baseUrl: resolvedBaseUrl,
+              ),
+            ),
+          );
         }
       }
 
@@ -547,7 +570,7 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
       }
       return list;
     } catch (e) {
-      if (mounted) {
+      if (!silent && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('$e'), backgroundColor: Colors.red.shade800),
         );
@@ -649,23 +672,15 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
             );
           }).toList(),
           onChanged: (val) {
-            if (val != null) {
+            if (val != null && val != widget.provider) {
               widget.onProviderChanged(val);
+              widget.baseUrlCtrl.text =
+                  LlmConfigForm.defaultBaseUrlForProvider(val);
+              widget.modelCtrl.clear();
               setState(() {
                 _fetchedModels = [];
-                if (val == LlmProvider.gemini &&
-                    widget.modelCtrl.text.isEmpty) {
-                  widget.modelCtrl.text = 'gemini-2.5-flash';
-                } else if (val == LlmProvider.openai &&
-                    widget.modelCtrl.text.isEmpty) {
-                  widget.modelCtrl.text = 'gpt-4o-mini';
-                } else if (val == LlmProvider.claude &&
-                    widget.modelCtrl.text.isEmpty) {
-                  widget.modelCtrl.text = 'claude-3-5-sonnet-latest';
-                } else if (val == LlmProvider.mistral &&
-                    widget.modelCtrl.text.isEmpty) {
-                  widget.modelCtrl.text = 'mistral-large-latest';
-                }
+                _cachedPriceMap.clear();
+                _currentModelPrice = null;
               });
             }
           },
@@ -673,15 +688,14 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
         const SizedBox(height: 12),
         if (widget.provider != LlmProvider.none &&
             widget.provider != LlmProvider.embedded) ...[
-          // Base Endpoint Url (Visible for Ollama / Custom API / Mistral)
+          // Base Endpoint Url
           if (showBaseUrl) ...[
             TextFormField(
               controller: widget.baseUrlCtrl,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Base Endpoint URL (optional)',
-                hintText:
-                    'e.g. http://localhost:11434/api or http://127.0.0.1:58101/v1',
-                border: OutlineInputBorder(),
+                hintText: LlmConfigForm.baseUrlHintForProvider(widget.provider),
+                border: const OutlineInputBorder(),
                 isDense: true,
               ),
               onChanged: (_) {
@@ -837,6 +851,8 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
             children: [
               if (widget.provider == LlmProvider.ollama ||
                   widget.provider == LlmProvider.openai ||
+                  widget.provider == LlmProvider.claude ||
+                  widget.provider == LlmProvider.gemini ||
                   widget.provider == LlmProvider.mistral ||
                   widget.provider == LlmProvider.openaiCompatible)
                 Expanded(

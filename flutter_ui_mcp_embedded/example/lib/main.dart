@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_ui_mcp_core/flutter_ui_mcp_core.dart';
 import 'package:flutter_ui_mcp_embedded/flutter_ui_mcp_embedded.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
@@ -44,8 +45,28 @@ class EmbeddedLlmDemoPage extends StatefulWidget {
 }
 
 class _EmbeddedLlmDemoPageState extends State<EmbeddedLlmDemoPage> {
+  static const List<({String label, String url})> _webModelPresets = [
+    (
+      label: 'SmolLM2 135M Q2_K (~70 MB)',
+      url:
+          'https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q2_K.gguf',
+    ),
+    (
+      label: 'SmolLM2 135M Q4_K_M (~105 MB)',
+      url:
+          'https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf',
+    ),
+    (
+      label: 'Qwen2.5 0.5B Q4_K_M (~490 MB)',
+      url:
+          'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
+    ),
+  ];
+
   final TextEditingController _modelPathController = TextEditingController(
-    text: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
+    text: kIsWeb
+        ? 'https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+        : 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
   );
   final TextEditingController _promptController = TextEditingController(
     text: 'What are the advantages of running on-device SLMs with MCP?',
@@ -281,13 +302,57 @@ class _EmbeddedLlmDemoPageState extends State<EmbeddedLlmDemoPage> {
                       ),
                       enabled: !_isLoading,
                     ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in _webModelPresets)
+                          ActionChip(
+                            label: Text(preset.label),
+                            onPressed: _isLoading
+                                ? null
+                                : () {
+                                    setState(() {
+                                      _modelPathController.text = preset.url;
+                                    });
+                                  },
+                          ),
+                      ],
+                    ),
                     const SizedBox(height: 12),
-                    if (_isLoading && _loadProgress > 0) ...[
-                      LinearProgressIndicator(value: _loadProgress),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Progress: ${(_loadProgress * 100).toStringAsFixed(1)}%',
-                        textAlign: TextAlign.center,
+                    if (_isLoading) ...[
+                      Row(
+                        children: [
+                          const SteppedThinkingSpinner(size: 16),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: Container(
+                                height: 6,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FractionallySizedBox(
+                                    widthFactor: _loadProgress.clamp(0.0, 1.0),
+                                    child: Container(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (_loadProgress > 0) ...[
+                            const SizedBox(width: 8),
+                            Text('${(_loadProgress * 100).toStringAsFixed(1)}%'),
+                          ],
+                        ],
                       ),
                       const SizedBox(height: 12),
                     ],

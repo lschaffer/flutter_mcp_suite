@@ -1,3 +1,6 @@
+import 'dart:async';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as fm;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart';
 
@@ -404,4 +407,237 @@ root = WeatherCard(city="Vienna", temp=18)
       a2uiCtrl.dispose();
     },
   );
+
+  testWidgets(
+    'A2uiMaterialSurfaceHost provides flutter/material Theme, Material, and MaterialLocalizations in dark mode',
+    (tester) async {
+      final catalog = buildA2uiCatalog();
+      final processor = MessageProcessor<ComponentImplementation>(
+        catalogs: [catalog],
+      );
+
+      processor.processMessages([
+        {
+          'version': '1.0',
+          'createSurface': {
+            'surfaceId': 'dark_surface',
+            'catalogId': catalog.id,
+          },
+        },
+        {
+          'version': '1.0',
+          'updateComponents': {
+            'surfaceId': 'dark_surface',
+            'components': [
+              {
+                'id': 'root',
+                'component': 'Column',
+                'children': ['card1', 'tabs1', 'btn1', 'slider1'],
+              },
+              {
+                'id': 'card1',
+                'component': 'Card',
+                'child': 'card_text',
+              },
+              {
+                'id': 'card_text',
+                'component': 'Text',
+                'text': 'Inside Basic Card',
+              },
+              {
+                'id': 'tabs1',
+                'component': 'Tabs',
+                'tabs': [
+                  {'title': 'Overview', 'child': 'tab1_text'},
+                  {'title': 'Logs', 'child': 'tab2_text'},
+                ],
+              },
+              {
+                'id': 'tab1_text',
+                'component': 'Text',
+                'text': 'Overview Body',
+              },
+              {
+                'id': 'tab2_text',
+                'component': 'Text',
+                'text': 'Logs Body',
+              },
+              {
+                'id': 'btn1',
+                'component': 'Button',
+                'child': 'btn_text',
+                'action': {
+                  'event': {'name': 'approve_action'},
+                },
+              },
+              {
+                'id': 'btn_text',
+                'component': 'Text',
+                'text': 'Approve',
+              },
+              {
+                'id': 'slider1',
+                'component': 'Slider',
+                'label': 'Progress',
+                'min': 0,
+                'max': 100,
+                'value': 40,
+              },
+            ],
+          },
+        },
+      ]);
+
+      final surface = processor.model.getSurface('dark_surface')!;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          themeMode: ThemeMode.dark,
+          darkTheme: ThemeData.dark(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => A2uiMaterialSurfaceHost(
+                materialUiTheme: Theme.of(ctx),
+                child: A2uiSurface(surface: surface),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Inside Basic Card'), findsOneWidget);
+      expect(find.text('Overview'), findsOneWidget);
+      expect(find.text('Logs'), findsOneWidget);
+      expect(find.text('Approve'), findsOneWidget);
+
+      final cardCtx = tester.element(find.text('Inside Basic Card'));
+      expect(fm.Theme.of(cardCtx).brightness, equals(Brightness.dark));
+    },
+  );
+
+  test(
+    'McpA2uiChatController stops duplicate tool-call loops and forces final no-tools A2UI turn',
+    () async {
+      final tool = _CountingSwarmTool();
+      int llmTurn = 0;
+      List<MCPTool>? turn3Tools;
+
+      final controller = McpA2uiChatController(
+        llmConfig: const LlmConfig(
+          provider: LlmProvider.openai,
+          model: 'zai-org/GLM-5.3-Flash',
+          apiKey: 'test-key',
+        ),
+        tools: [tool],
+        llmStreamGenerator: ({
+          required LlmConfig config,
+          required List<ChatMessage> messages,
+          List<MCPTool>? tools,
+          String? systemPrompt,
+        }) async* {
+          llmTurn++;
+          if (llmTurn == 1) {
+            const preamble =
+                'Telemetry locked — pulling active swarm snapshot before rendering the dashboard.';
+            yield const LLMStreamChunk(
+              textDelta: preamble,
+              isDone: true,
+              finalResponse: LLMResponse(
+                text: preamble,
+                toolCalls: [
+                  LLMToolCall(
+                    id: 'call_1',
+                    name: 'query_swarm_status',
+                    arguments: {},
+                  ),
+                ],
+              ),
+            );
+          } else if (llmTurn == 2) {
+            const repeated =
+                'Telemetry locked — pulling active swarm snapshot before rendering the dashboard.';
+            yield const LLMStreamChunk(
+              textDelta: repeated,
+              isDone: true,
+              finalResponse: LLMResponse(
+                text: repeated,
+                toolCalls: [
+                  LLMToolCall(
+                    id: 'call_2',
+                    name: 'query_swarm_status',
+                    arguments: {},
+                  ),
+                ],
+              ),
+            );
+          } else {
+            turn3Tools = tools;
+            const finalOut = '''
+Swarm telemetry ready.
+<a2ui>
+surface("swarm_s1")
+root = Text(text="All systems nominal")
+</a2ui>
+''';
+            yield const LLMStreamChunk(
+              textDelta: finalOut,
+              isDone: true,
+              finalResponse: LLMResponse(text: finalOut),
+            );
+          }
+        },
+      );
+
+      final doneCompleter = Completer<void>();
+      controller.sendMessage('Display swarm status');
+      if (!controller.isGenerating) {
+        doneCompleter.complete();
+      } else {
+        controller.addListener(() {
+          if (!controller.isGenerating && !doneCompleter.isCompleted) {
+            doneCompleter.complete();
+          }
+        });
+      }
+      await doneCompleter.future.timeout(const Duration(seconds: 5));
+
+      expect(tool.execCount, equals(1));
+      expect(llmTurn, equals(3));
+      expect(turn3Tools, isNotNull);
+      expect(turn3Tools, isEmpty);
+      expect(controller.activeSurfaceIds, contains('swarm_s1'));
+
+      final assistantEntries = controller.entries
+          .where((e) => e.kind == A2uiChatEntryKind.assistant)
+          .toList();
+      // Only 1 preamble + 1 final summary (the duplicate turn-2 preamble was removed)
+      expect(assistantEntries.length, equals(2));
+
+      controller.dispose();
+    },
+  );
+}
+
+class _CountingSwarmTool extends McpLocalTool {
+  int execCount = 0;
+
+  @override
+  String get name => 'query_swarm_status';
+
+  @override
+  String get description => 'Returns swarm telemetry.';
+
+  @override
+  Map<String, dynamic> get inputSchema => const {
+        'type': 'object',
+        'properties': <String, dynamic>{},
+      };
+
+  @override
+  Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
+    execCount++;
+    return MCPToolResult.text('{"active_agents":3}');
+  }
 }

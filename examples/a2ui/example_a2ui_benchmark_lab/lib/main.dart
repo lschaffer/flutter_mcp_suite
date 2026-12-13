@@ -73,15 +73,15 @@ class RunPromptBenchmarkTool extends McpLocalTool {
   Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
     final prompt = arguments['test_prompt']?.toString() ?? 'Extract structured entities';
     final candidateModels = (arguments['models'] as List?)?.cast<String>() ?? [
-      'claude-sonnet-4-5',
-      'gpt-5',
+      'claude-sonnet-4-6',
+      'gpt-5.2',
       'deepseek-v3',
       'gemini-3.8-flash',
     ];
 
     final runs = [
       {
-        'model': 'claude-sonnet-4-5',
+        'model': 'claude-sonnet-4-6',
         'latency_ms': 640,
         'accuracy_score': 98.8,
         'instruction_score': 99.4,
@@ -92,7 +92,7 @@ class RunPromptBenchmarkTool extends McpLocalTool {
         'is_winner': true,
       },
       {
-        'model': 'gpt-5',
+        'model': 'gpt-5.2',
         'latency_ms': 560,
         'accuracy_score': 98.2,
         'instruction_score': 98.6,
@@ -168,12 +168,12 @@ class EvaluateModelTradeoffsTool extends McpLocalTool {
     final evaluation = {
       'optimization_priority': priority,
       'recommendation': priority == 'quality'
-          ? 'Claude 4.5 Sonnet delivers highest accuracy (98.8%) with superior instruction following.'
+          ? 'Claude 4.6 Sonnet delivers highest accuracy (98.8%) with superior instruction following.'
           : priority == 'speed'
               ? 'Gemini 3.8 Flash delivers lowest TTFT and end-to-end latency (240ms).'
               : 'Gemini 3.8 Flash offers optimal Pareto frontier: 96.8% accuracy at ultra-low latency and cost.',
       'winner_model': priority == 'quality'
-          ? 'claude-sonnet-4-5'
+          ? 'claude-sonnet-4-6'
           : priority == 'speed'
               ? 'gemini-3.8-flash'
               : 'gemini-3.8-flash',
@@ -219,7 +219,7 @@ class _BenchmarkScorecardWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final data = itemContext.data as Map<String, dynamic>? ?? {};
-    final winner = data['winner_model']?.toString() ?? 'deepseek-chat';
+    final winner = data['winner_model']?.toString() ?? 'gemini-3.8-flash';
     final latency = data['avg_latency_ms']?.toString() ?? '480';
     final accuracy = data['top_accuracy_percent']?.toString() ?? '98.2';
     final summary = data['cost_comparison_summary']?.toString() ?? '95% cost reduction achieved';
@@ -342,10 +342,10 @@ final qualityComparisonSchema = S.object(
       items: S.object(
         properties: {
           'model_name': S.string(),
-          'accuracy': S.number(),
-          'instruction_following': S.number(),
-          'conciseness': S.number(),
-          'hallucination_resistance': S.number(),
+          'accuracy': S.number(description: 'Percentage score from 0 to 100 (e.g. 96.8)'),
+          'instruction_following': S.number(description: 'Percentage score from 0 to 100 (e.g. 97.0)'),
+          'conciseness': S.number(description: 'Percentage score from 0 to 100 (e.g. 94.0)'),
+          'hallucination_resistance': S.number(description: 'Percentage score from 0 to 100 (e.g. 96.5)'),
         },
         required: ['model_name', 'accuracy', 'instruction_following'],
       ),
@@ -404,8 +404,10 @@ class _RadarQualityChartWidget extends StatelessWidget {
             const SizedBox(height: 12),
             ...models.map((m) {
               final name = m['model_name']?.toString() ?? '';
-              final acc = (m['accuracy'] as num?)?.toDouble() ?? 90.0;
-              final inst = (m['instruction_following'] as num?)?.toDouble() ?? 90.0;
+              final rawAcc = (m['accuracy'] as num?)?.toDouble() ?? 90.0;
+              final rawInst = (m['instruction_following'] as num?)?.toDouble() ?? 90.0;
+              final acc = (rawAcc > 0 && rawAcc <= 1.0) ? rawAcc * 100.0 : rawAcc;
+              final inst = (rawInst > 0 && rawInst <= 1.0) ? rawInst * 100.0 : rawInst;
 
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
@@ -434,7 +436,7 @@ class _RadarQualityChartWidget extends StatelessWidget {
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(4),
                               child: LinearProgressIndicator(
-                                value: acc / 100.0,
+                                value: (acc / 100.0).clamp(0.0, 1.0),
                                 backgroundColor: theme.colorScheme.surfaceContainerHighest,
                                 valueColor: const AlwaysStoppedAnimation(Colors.purple),
                                 minHeight: 6,
@@ -453,7 +455,7 @@ class _RadarQualityChartWidget extends StatelessWidget {
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(4),
                               child: LinearProgressIndicator(
-                                value: inst / 100.0,
+                                value: (inst / 100.0).clamp(0.0, 1.0),
                                 backgroundColor: theme.colorScheme.surfaceContainerHighest,
                                 valueColor: const AlwaysStoppedAnimation(Colors.blue),
                                 minHeight: 6,
@@ -612,12 +614,13 @@ class _LatencyCostScatterWidget extends StatelessWidget {
 const String benchmarkLabSystemPrompt = '''
 You are an expert AI Model Evaluator and Benchmark Scientist.
 When the user asks to test, benchmark, or compare LLM models on specific tasks:
-1. Invoke tools:
-   - `run_prompt_benchmark` to measure response quality, latency, token throughput, and costs across candidate models.
-   - `evaluate_model_tradeoffs` to compute Pareto frontiers across quality, speed, and cost.
-2. Render rich, interactive A2UI components:
+1. ALWAYS invoke tools FIRST before rendering any chart or scorecard:
+   - Call `run_prompt_benchmark` to obtain current 2026 benchmark metrics (`claude-sonnet-4-6`, `gpt-5.2`, `gemini-3.8-flash`, `deepseek-v3`).
+   - Call `evaluate_model_tradeoffs` when comparing Pareto frontiers across quality, speed, and cost.
+   - CRITICAL: NEVER invent scores or substitute outdated models (such as GPT-4 Turbo, Claude 3 Opus, or Gemini 1.5 Pro) from memory. Always pass exact 0–100 percentage scores returned by the tool (e.g. 98.8, NOT 0.988).
+2. Then render rich, interactive A2UI components using ONLY the tool data:
    - "BenchmarkScorecard" to highlight winner model, latency, and accuracy KPIs.
-   - "RadarQualityChart" to compare instruction adherence, conciseness, and hallucinations.
+   - "RadarQualityChart" to compare instruction adherence, conciseness, and hallucinations (0–100 percentages).
    - "LatencyCostScatter" to visually present response latency in milliseconds.
 ''';
 

@@ -118,7 +118,9 @@ class EmbeddedLlmAdapter implements EmbeddedLlmDriver {
                   splitMode: ModelSplitMode.none,
                 );
           if (_backend.supportsUrlLoading &&
-              (modelPath.startsWith('http://') || modelPath.startsWith('https://'))) {
+              (modelPath.startsWith('http://') ||
+                  modelPath.startsWith('https://') ||
+                  modelPath.startsWith('hf://'))) {
             await _engine!.setModel(
               LlamaModel(ModelSource.parse(modelPath)),
               params: params,

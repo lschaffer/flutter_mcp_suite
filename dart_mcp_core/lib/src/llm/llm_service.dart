@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:googleai_dart/googleai_dart.dart' as gemini;
 import 'package:openai_dart/openai_dart.dart' as openai;
 import 'package:anthropic_sdk_dart/anthropic_sdk_dart.dart' as anthropic;
@@ -40,6 +41,10 @@ class LLMService {
   /// When `null`, a standard [http.Client] is created.
   static http.Client Function()? httpClientFactory;
 
+  /// Base delay before retrying transient Gemini HTTP 503/429 responses.
+  /// Can be overridden (e.g. `Duration.zero`) in unit tests.
+  static Duration geminiTransientRetryDelay = const Duration(seconds: 1);
+
   static http.Client _createHttpClient() =>
       httpClientFactory?.call() ?? http.Client();
 
@@ -77,6 +82,255 @@ class LLMService {
       } catch (_) {}
     }
     _clientCache.clear();
+  }
+
+  /// Generates a shared/cached [anthropic.AnthropicClient] configured with
+  /// normalized base URL (`https://api.anthropic.com` without trailing `/v1`),
+  /// API-key authentication (`x-api-key`), and legacy API version (`2023-06-01`)
+  /// so sampling parameters remain supported across Claude models.
+  static anthropic.AnthropicClient _getAnthropicClient(LlmConfig config) {
+    final baseUrl = _normalizeAnthropicBaseUrl(config.baseUrl);
+    final apiKey = config.apiKey.trim();
+    final cacheKey = 'anthropic_${apiKey}_${baseUrl}_${config.timeout.inSeconds}';
+    return _getOrCreateClient(
+      key: cacheKey,
+      create: () => anthropic.AnthropicClient(
+        config: anthropic.AnthropicConfig(
+          baseUrl: baseUrl,
+          authProvider: anthropic.ApiKeyProvider(apiKey),
+          apiVersion: anthropic.AnthropicConfig.legacyApiVersion,
+          defaultHeaders: const {
+            'anthropic-dangerous-direct-browser-access': 'true',
+          },
+          timeout: config.timeout,
+        ),
+        httpClient: httpClientFactory?.call(),
+      ),
+    );
+  }
+
+  static String _normalizeAnthropicBaseUrl(String rawBaseUrl) {
+    var base = rawBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) {
+      return 'https://api.anthropic.com';
+    }
+    if (base.toLowerCase().endsWith('/v1')) {
+      base = base.substring(0, base.length - 3);
+    }
+    return base.isEmpty ? 'https://api.anthropic.com' : base;
+  }
+
+  static bool _anthropicDeprecatesSampling(String model) {
+    final lower = model.trim().toLowerCase();
+    final match = RegExp(
+      r'claude-(?:(?:opus|sonnet|haiku)-)?(\d{1,2})(?:[-.](\d{1,2})(?=$|[-._]))?(?=$|[-._])',
+    ).firstMatch(lower);
+    if (match == null) return false;
+    final major = int.tryParse(match.group(1) ?? '') ?? 0;
+    final minor = int.tryParse(match.group(2) ?? '') ?? 0;
+    return major >= 5 || (major == 4 && minor >= 7);
+  }
+
+  static bool _isAnthropicSamplingDeprecatedError(Object error) {
+    if (error is anthropic.ApiException && error.statusCode == 400) {
+      final msg = error.message.toLowerCase();
+      return msg.contains('temperature') ||
+          msg.contains('top_p') ||
+          msg.contains('top_k');
+    }
+    return false;
+  }
+
+  static bool _isOpenAiReasoningModel(String model) {
+    var normalized = model.trim().toLowerCase();
+    if (normalized.startsWith('openai/')) {
+      normalized = normalized.substring(7);
+    }
+    return RegExp(r'^(o1|o3|o4|gpt-5)($|[-._])').hasMatch(normalized);
+  }
+
+  static String _normalizeOpenAiBaseUrl(String raw) {
+    final trimmed = raw.trim().replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.isEmpty) return 'https://api.openai.com/v1';
+    if (trimmed.toLowerCase() == 'https://api.openai.com') {
+      return 'https://api.openai.com/v1';
+    }
+    return trimmed;
+  }
+
+  static String _normalizeGeminiBaseUrl(String raw) {
+    var trimmed = raw.trim().replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.isEmpty) {
+      return 'https://generativelanguage.googleapis.com';
+    }
+    final lower = trimmed.toLowerCase();
+    if (lower.endsWith('/v1beta')) {
+      trimmed = trimmed.substring(0, trimmed.length - 7);
+    } else if (lower.endsWith('/v1')) {
+      trimmed = trimmed.substring(0, trimmed.length - 3);
+    }
+    return trimmed.isEmpty
+        ? 'https://generativelanguage.googleapis.com'
+        : trimmed;
+  }
+
+  static String _normalizeGeminiModel(String raw) {
+    var model = raw.trim();
+    if (model.isEmpty) return 'gemini-2.5-flash';
+    if (model.startsWith('models/')) {
+      model = model.substring(7);
+    }
+    return model.isEmpty ? 'gemini-2.5-flash' : model;
+  }
+
+  static bool _isGemini3OrNewer(String model) {
+    final normalized = _normalizeGeminiModel(model).toLowerCase();
+    return RegExp(r'^gemini-([3-9]|[1-9]\d)($|[-._])').hasMatch(normalized);
+  }
+
+  static gemini.ApiVersion _resolveGeminiApiVersion(String raw) {
+    final trimmed = raw.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase();
+    if (trimmed.endsWith('/v1')) {
+      return gemini.ApiVersion.v1;
+    }
+    return gemini.ApiVersion.v1beta;
+  }
+
+  static gemini.GoogleAIClient _getGeminiClient(LlmConfig config) {
+    final baseUrl = _normalizeGeminiBaseUrl(config.baseUrl);
+    final apiVersion = _resolveGeminiApiVersion(config.baseUrl);
+    final apiKey = config.apiKey.trim();
+    final cacheKey =
+        'gemini_${apiKey}_${baseUrl}_${apiVersion.value}_${config.timeout.inSeconds}';
+    return _getOrCreateClient(
+      key: cacheKey,
+      create: () => gemini.GoogleAIClient(
+        config: gemini.GoogleAIConfig(
+          baseUrl: baseUrl,
+          apiMode: gemini.ApiMode.googleAI,
+          apiVersion: apiVersion,
+          authProvider: gemini.ApiKeyProvider(
+            apiKey,
+            placement: gemini.AuthPlacement.header,
+          ),
+          timeout: config.timeout,
+        ),
+        httpClient: httpClientFactory?.call(),
+      ),
+    );
+  }
+
+  /// Fetches available model IDs from the configured LLM provider endpoint.
+  ///
+  /// Uses provider-appropriate authentication and required headers (for example
+  /// `x-api-key` + `anthropic-version: 2023-06-01` for Anthropic Claude,
+  /// `x-goog-api-key` for Gemini, or `Authorization: Bearer` for OpenAI/Mistral).
+  static Future<List<String>> fetchModels(LlmConfig config) async {
+    final provider = config.provider;
+    final apiKey = config.apiKey.trim();
+    final baseUrl = config.baseUrl.trim();
+    final client = _createHttpClient();
+    const requestTimeout = Duration(seconds: 10);
+
+    try {
+      if (provider == LlmProvider.ollama) {
+        final base = (baseUrl.isEmpty ? 'http://localhost:11434' : baseUrl)
+            .replaceAll(RegExp(r'/+$'), '');
+        final tagsBase = base.endsWith('/api') ? base : '$base/api';
+        final url = Uri.parse('$tagsBase/tags');
+        final headers = <String, String>{
+          'Accept': 'application/json',
+          if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+        };
+        final resp = await client
+            .get(url, headers: headers)
+            .timeout(requestTimeout);
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
+        }
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        return (data['models'] as List<dynamic>? ?? [])
+            .map((m) => (m as Map<String, dynamic>)['name'] as String? ?? '')
+            .where((n) => n.isNotEmpty)
+            .toList();
+      }
+
+      if (provider == LlmProvider.claude) {
+        final base = _normalizeAnthropicBaseUrl(baseUrl);
+        final url = Uri.parse('$base/v1/models?limit=100');
+        final headers = <String, String>{
+          'Accept': 'application/json',
+          'anthropic-version': anthropic.AnthropicConfig.legacyApiVersion,
+          'anthropic-dangerous-direct-browser-access': 'true',
+          if (apiKey.isNotEmpty) 'x-api-key': apiKey,
+        };
+        final resp = await client
+            .get(url, headers: headers)
+            .timeout(requestTimeout);
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
+        }
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        return (data['data'] as List<dynamic>? ?? [])
+            .map((m) => (m as Map<String, dynamic>)['id'] as String? ?? '')
+            .where((n) => n.isNotEmpty)
+            .toList();
+      }
+
+      if (provider == LlmProvider.gemini) {
+        final base = _normalizeGeminiBaseUrl(baseUrl);
+        final apiVersion = _resolveGeminiApiVersion(baseUrl);
+        final url = Uri.parse('$base/${apiVersion.value}/models');
+        final headers = <String, String>{
+          'Accept': 'application/json',
+          if (apiKey.isNotEmpty) 'x-goog-api-key': apiKey,
+        };
+        final resp = await client
+            .get(url, headers: headers)
+            .timeout(requestTimeout);
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
+        }
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        return (data['models'] as List<dynamic>? ?? [])
+            .map((m) {
+              final raw = (m as Map<String, dynamic>)['name'] as String? ?? '';
+              return raw.startsWith('models/') ? raw.substring(7) : raw;
+            })
+            .where((n) => n.isNotEmpty)
+            .toList();
+      }
+
+      var resolvedBaseUrl = baseUrl;
+      if (provider == LlmProvider.openai) {
+        resolvedBaseUrl = _normalizeOpenAiBaseUrl(baseUrl);
+      } else if (resolvedBaseUrl.isEmpty && provider == LlmProvider.mistral) {
+        resolvedBaseUrl = 'https://api.mistral.ai/v1';
+      }
+      if (resolvedBaseUrl.isEmpty) {
+        return const [];
+      }
+
+      final base = resolvedBaseUrl.replaceAll(RegExp(r'/+$'), '');
+      final url = Uri.parse('$base/models');
+      final headers = <String, String>{
+        'Accept': 'application/json',
+        if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+      };
+      final resp = await client
+          .get(url, headers: headers)
+          .timeout(requestTimeout);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      return (data['data'] as List<dynamic>? ?? [])
+          .map((m) => (m as Map<String, dynamic>)['id'] as String? ?? '')
+          .where((n) => n.isNotEmpty)
+          .toList();
+    } finally {
+      client.close();
+    }
   }
 
   /// Generate completion using direct SDK adapters.
@@ -238,22 +492,71 @@ class LLMService {
 
   static gemini.ThinkingConfig? _buildGeminiThinkingConfig(LlmConfig config) {
     final raw = _normalizedReasoningEffort(config);
-    if (raw == null) return null;
+    if (raw == null && !config.thinking) return null;
+
+    final isV3 = _isGemini3OrNewer(config.model);
+    final includeThoughts = config.thinking ? true : null;
+
+    if (isV3) {
+      if (raw == null) {
+        return const gemini.ThinkingConfig(includeThoughts: true);
+      }
+      return switch (raw.toLowerCase()) {
+        'none' => const gemini.ThinkingConfig(
+          thinkingLevel: gemini.ThinkingLevel.minimal,
+        ),
+        'minimal' => gemini.ThinkingConfig(
+          thinkingLevel: gemini.ThinkingLevel.minimal,
+          includeThoughts: includeThoughts,
+        ),
+        'low' => gemini.ThinkingConfig(
+          thinkingLevel: gemini.ThinkingLevel.low,
+          includeThoughts: includeThoughts,
+        ),
+        'medium' => gemini.ThinkingConfig(
+          thinkingLevel: gemini.ThinkingLevel.medium,
+          includeThoughts: includeThoughts,
+        ),
+        'high' || 'xhigh' || 'max' => gemini.ThinkingConfig(
+          thinkingLevel: gemini.ThinkingLevel.high,
+          includeThoughts: includeThoughts,
+        ),
+        _ => config.thinking
+            ? const gemini.ThinkingConfig(includeThoughts: true)
+            : null,
+      };
+    }
+
+    if (raw == null) {
+      return const gemini.ThinkingConfig(
+        thinkingBudget: -1,
+        includeThoughts: true,
+      );
+    }
     return switch (raw.toLowerCase()) {
       'none' => const gemini.ThinkingConfig(thinkingBudget: 0),
-      'minimal' => const gemini.ThinkingConfig(
-        thinkingLevel: gemini.ThinkingLevel.minimal,
+      'minimal' => gemini.ThinkingConfig(
+        thinkingBudget: 1024,
+        includeThoughts: includeThoughts,
       ),
-      'low' => const gemini.ThinkingConfig(
-        thinkingLevel: gemini.ThinkingLevel.low,
+      'low' => gemini.ThinkingConfig(
+        thinkingBudget: 2048,
+        includeThoughts: includeThoughts,
       ),
-      'medium' => const gemini.ThinkingConfig(
-        thinkingLevel: gemini.ThinkingLevel.medium,
+      'medium' => gemini.ThinkingConfig(
+        thinkingBudget: 8192,
+        includeThoughts: includeThoughts,
       ),
-      'high' || 'xhigh' || 'max' => const gemini.ThinkingConfig(
-        thinkingLevel: gemini.ThinkingLevel.high,
+      'high' || 'xhigh' || 'max' => gemini.ThinkingConfig(
+        thinkingBudget: 24576,
+        includeThoughts: includeThoughts,
       ),
-      _ => null,
+      _ => config.thinking
+          ? const gemini.ThinkingConfig(
+              thinkingBudget: -1,
+              includeThoughts: true,
+            )
+          : null,
     };
   }
 
@@ -273,6 +576,65 @@ class LLMService {
       return const ollama.ThinkValue.enabled(true);
     }
     return null;
+  }
+
+  static String _resolveImageMimeType(
+    Uint8List? bytes,
+    String? base64Data,
+    String fallback,
+  ) {
+    Uint8List? sample = bytes;
+    if ((sample == null || sample.length < 12) &&
+        base64Data != null &&
+        base64Data.trim().isNotEmpty) {
+      try {
+        sample = base64Decode(base64Data.trim());
+      } catch (_) {}
+    }
+    if (sample != null) {
+      if (sample.length >= 4 &&
+          sample[0] == 0x89 &&
+          sample[1] == 0x50 &&
+          sample[2] == 0x4E &&
+          sample[3] == 0x47) {
+        return 'image/png';
+      }
+      if (sample.length >= 3 &&
+          sample[0] == 0xFF &&
+          sample[1] == 0xD8 &&
+          sample[2] == 0xFF) {
+        return 'image/jpeg';
+      }
+      if (sample.length >= 4 &&
+          sample[0] == 0x47 &&
+          sample[1] == 0x49 &&
+          sample[2] == 0x46 &&
+          sample[3] == 0x38) {
+        return 'image/gif';
+      }
+      if (sample.length >= 12 &&
+          sample[0] == 0x52 &&
+          sample[1] == 0x49 &&
+          sample[2] == 0x46 &&
+          sample[3] == 0x46 &&
+          sample[8] == 0x57 &&
+          sample[9] == 0x45 &&
+          sample[10] == 0x42 &&
+          sample[11] == 0x50) {
+        return 'image/webp';
+      }
+    }
+    final cleanFallback = fallback.trim().toLowerCase();
+    return cleanFallback.isNotEmpty ? cleanFallback : 'image/png';
+  }
+
+  static anthropic.ImageMediaType _toAnthropicImageMediaType(String mimeType) {
+    return switch (mimeType.trim().toLowerCase()) {
+      'image/png' => anthropic.ImageMediaType.png,
+      'image/webp' => anthropic.ImageMediaType.webp,
+      'image/gif' => anthropic.ImageMediaType.gif,
+      _ => anthropic.ImageMediaType.jpeg,
+    };
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -320,22 +682,31 @@ class LLMService {
       } else if (msg.role == ChatRole.user) {
         final parts = <openai.ContentPart>[];
         final addedImageUris = <String>{};
+        bool hasTextPart = false;
         if (msg.parts != null && msg.parts!.isNotEmpty) {
           for (final part in msg.parts!) {
             if (part is TextPart && part.text.isNotEmpty) {
+              hasTextPart = true;
               parts.add(openai.ContentPart.text(part.text));
             } else if (part is ImagePart) {
               String? uri;
-              if (part.url != null) {
-                uri = part.url!;
-              } else if (part.bytes != null) {
+              if (part.url != null && part.url!.trim().isNotEmpty) {
+                uri = part.url!.trim();
+              } else if (part.bytes != null && part.bytes!.isNotEmpty) {
+                final mime = _resolveImageMimeType(
+                  part.bytes,
+                  null,
+                  part.mimeType,
+                );
                 final base64Str = base64Encode(part.bytes!);
-                uri = 'data:${part.mimeType};base64,$base64Str';
-              } else if (part.base64 != null) {
-                uri = 'data:${part.mimeType};base64,${part.base64!}';
+                uri = 'data:$mime;base64,$base64Str';
+              } else if (part.base64 != null &&
+                  part.base64!.trim().isNotEmpty) {
+                final rawB64 = part.base64!.trim();
+                final mime = _resolveImageMimeType(null, rawB64, part.mimeType);
+                uri = 'data:$mime;base64,$rawB64';
               }
-              if (uri != null && !addedImageUris.contains(uri)) {
-                addedImageUris.add(uri);
+              if (uri != null && addedImageUris.add(uri)) {
                 parts.add(openai.ContentPart.imageUrl(uri));
               }
             } else if (part is DocumentPart) {
@@ -350,22 +721,23 @@ class LLMService {
           }
         }
         if (msg.attachments != null && msg.attachments!.isNotEmpty) {
-          if (parts.isEmpty && msg.content.isNotEmpty) {
-            parts.add(openai.ContentPart.text(msg.content));
-          }
           for (final att in msg.attachments!) {
             if (att.bytes != null &&
+                att.bytes!.isNotEmpty &&
                 att.mimeType.toLowerCase().startsWith('image/')) {
+              final mime = _resolveImageMimeType(att.bytes, null, att.mimeType);
               final base64Str = base64Encode(att.bytes!);
-              final dataUri = 'data:${att.mimeType};base64,$base64Str';
-              if (!addedImageUris.contains(dataUri)) {
-                addedImageUris.add(dataUri);
+              final dataUri = 'data:$mime;base64,$base64Str';
+              if (addedImageUris.add(dataUri)) {
                 parts.add(openai.ContentPart.imageUrl(dataUri));
               }
             }
           }
         }
         if (parts.isNotEmpty) {
+          if (!hasTextPart && msg.content.isNotEmpty) {
+            parts.insert(0, openai.ContentPart.text(msg.content));
+          }
           openAiMsgs.add(openai.ChatMessage.user(parts));
         } else {
           openAiMsgs.add(openai.ChatMessage.user(msg.content));
@@ -571,18 +943,35 @@ class LLMService {
       }
     }
 
+    final model =
+        config.model.trim().isNotEmpty ? config.model.trim() : 'gpt-4o-mini';
+    final isReasoningModel = _isOpenAiReasoningModel(model);
+    final normalizedModel = model.toLowerCase().startsWith('openai/')
+        ? model.toLowerCase().substring(7)
+        : model.toLowerCase();
+    final reasoningEffortRaw = _normalizedReasoningEffort(config);
+    final isGpt5None =
+        RegExp(r'^gpt-5($|[-._])').hasMatch(normalizedModel) &&
+        reasoningEffortRaw?.toLowerCase() == 'none';
+    final omitSampling = isReasoningModel && !isGpt5None;
+    final useMaxCompletionTokens =
+        config.provider == LlmProvider.openai || isReasoningModel;
+
     final response = await client.chat.completions.create(
       openai.ChatCompletionCreateRequest(
-        model: config.model.trim().isNotEmpty ? config.model : 'gpt-4o-mini',
+        model: model,
         messages: openAiMsgs,
         tools: openAiTools.isNotEmpty ? openAiTools : null,
-        temperature: config.temperature,
-        maxTokens: config.maxTokens > 0 ? config.maxTokens : null,
-        topP: config.topP,
+        temperature: omitSampling ? null : config.temperature,
+        maxTokens: !useMaxCompletionTokens && config.maxTokens > 0
+            ? config.maxTokens
+            : null,
+        maxCompletionTokens: useMaxCompletionTokens && config.maxTokens > 0
+            ? config.maxTokens
+            : null,
+        topP: omitSampling ? null : config.topP,
         seed: config.seed,
-        reasoningEffort: _parseOpenAiReasoningEffort(
-          _normalizedReasoningEffort(config),
-        ),
+        reasoningEffort: _parseOpenAiReasoningEffort(reasoningEffortRaw),
       ),
     );
 
@@ -631,12 +1020,15 @@ class LLMService {
     List<MCPTool> tools,
     String? systemPrompt,
   ) async {
-    final baseUrl = config.baseUrl.trim().isNotEmpty
-        ? config.baseUrl
-        : 'https://api.openai.com/v1';
+    final apiKey = config.apiKey.trim();
+    final baseUrl = config.provider == LlmProvider.openai
+        ? _normalizeOpenAiBaseUrl(config.baseUrl)
+        : (config.baseUrl.trim().isNotEmpty
+            ? config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '')
+            : 'https://api.openai.com/v1');
     final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'openai_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        'openai_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -644,7 +1036,7 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(config.apiKey),
+          authProvider: openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -671,12 +1063,12 @@ class LLMService {
     List<MCPTool> tools,
     String? systemPrompt,
   ) async {
-    final baseUrl = config.baseUrl.trim().isNotEmpty
-        ? config.baseUrl
-        : 'https://api.mistral.ai/v1';
+    final apiKey = config.apiKey.trim();
+    final rawBase = config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final baseUrl = rawBase.isNotEmpty ? rawBase : 'https://api.mistral.ai/v1';
     final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'mistral_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        'mistral_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -684,7 +1076,7 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(config.apiKey),
+          authProvider: openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -711,12 +1103,15 @@ class LLMService {
     List<MCPTool> tools,
     String? systemPrompt,
   ) {
-    final baseUrl = config.baseUrl.trim().isNotEmpty
-        ? config.baseUrl
-        : 'https://api.openai.com/v1';
+    final apiKey = config.apiKey.trim();
+    final baseUrl = config.provider == LlmProvider.openai
+        ? _normalizeOpenAiBaseUrl(config.baseUrl)
+        : (config.baseUrl.trim().isNotEmpty
+            ? config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '')
+            : 'https://api.openai.com/v1');
     final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'openai_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        'openai_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -724,7 +1119,7 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(config.apiKey),
+          authProvider: openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -751,12 +1146,12 @@ class LLMService {
     List<MCPTool> tools,
     String? systemPrompt,
   ) {
-    final baseUrl = config.baseUrl.trim().isNotEmpty
-        ? config.baseUrl
-        : 'https://api.mistral.ai/v1';
+    final apiKey = config.apiKey.trim();
+    final rawBase = config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final baseUrl = rawBase.isNotEmpty ? rawBase : 'https://api.mistral.ai/v1';
     final customEffort = _customOpenAiReasoningEffort(config);
     final cacheKey =
-        'mistral_${config.apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        'mistral_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -764,7 +1159,7 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(config.apiKey),
+          authProvider: openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -807,18 +1202,35 @@ class LLMService {
       }
     }
 
+    final model =
+        config.model.trim().isNotEmpty ? config.model.trim() : 'gpt-4o-mini';
+    final isReasoningModel = _isOpenAiReasoningModel(model);
+    final normalizedModel = model.toLowerCase().startsWith('openai/')
+        ? model.toLowerCase().substring(7)
+        : model.toLowerCase();
+    final reasoningEffortRaw = _normalizedReasoningEffort(config);
+    final isGpt5None =
+        RegExp(r'^gpt-5($|[-._])').hasMatch(normalizedModel) &&
+        reasoningEffortRaw?.toLowerCase() == 'none';
+    final omitSampling = isReasoningModel && !isGpt5None;
+    final useMaxCompletionTokens =
+        config.provider == LlmProvider.openai || isReasoningModel;
+
     final stream = client.chat.completions.createStream(
       openai.ChatCompletionCreateRequest(
-        model: config.model.trim().isNotEmpty ? config.model : 'gpt-4o-mini',
+        model: model,
         messages: openAiMsgs,
         tools: openAiTools.isNotEmpty ? openAiTools : null,
-        temperature: config.temperature,
-        maxTokens: config.maxTokens > 0 ? config.maxTokens : null,
-        topP: config.topP,
+        temperature: omitSampling ? null : config.temperature,
+        maxTokens: !useMaxCompletionTokens && config.maxTokens > 0
+            ? config.maxTokens
+            : null,
+        maxCompletionTokens: useMaxCompletionTokens && config.maxTokens > 0
+            ? config.maxTokens
+            : null,
+        topP: omitSampling ? null : config.topP,
         seed: config.seed,
-        reasoningEffort: _parseOpenAiReasoningEffort(
-          _normalizedReasoningEffort(config),
-        ),
+        reasoningEffort: _parseOpenAiReasoningEffort(reasoningEffortRaw),
       ),
     );
 
@@ -849,7 +1261,8 @@ class LLMService {
       await for (final event in timedStream) {
         final choice = event.choices?.firstOrNull;
         if (choice != null) {
-          if (choice.finishReason != null) {
+          if (choice.finishReason != null ||
+              (choice.finishReasonValue?.isNotEmpty ?? false)) {
             sawFinishReason = true;
           }
 
@@ -1017,24 +1430,9 @@ class LLMService {
   // ═══════════════════════════════════════════════════════════════
   // 2. Anthropic Claude Adapter
   // ═══════════════════════════════════════════════════════════════
-  static Future<LLMResponse> _generateAnthropic(
-    LlmConfig config,
+  static List<anthropic.InputMessage> _buildAnthropicMessages(
     List<ChatMessage> messages,
-    List<MCPTool> tools,
-    String? systemPrompt,
-  ) async {
-    final cacheKey = 'anthropic_${config.apiKey}_${config.timeout.inSeconds}';
-    final client = _getOrCreateClient(
-      key: cacheKey,
-      create: () => anthropic.AnthropicClient(
-        config: anthropic.AnthropicConfig(
-          authProvider: anthropic.ApiKeyProvider(config.apiKey),
-          timeout: config.timeout,
-        ),
-        httpClient: httpClientFactory?.call(),
-      ),
-    );
-
+  ) {
     final List<
       MapEntry<anthropic.MessageRole, List<anthropic.InputContentBlock>>
     >
@@ -1042,18 +1440,6 @@ class LLMService {
 
     final List<String> currentToolUseIds = [];
     int toolResponseIndex = 0;
-
-    final systemParts = <String>[];
-    if (systemPrompt != null && systemPrompt.trim().isNotEmpty) {
-      systemParts.add(systemPrompt.trim());
-    }
-    for (final msg in messages) {
-      if (msg.role == ChatRole.system && msg.content.trim().isNotEmpty) {
-        systemParts.add(msg.content.trim());
-      }
-    }
-    final effectiveSystemPrompt =
-        systemParts.isNotEmpty ? systemParts.join('\n\n') : null;
 
     for (final msg in messages) {
       if (msg.role == ChatRole.system) continue;
@@ -1067,28 +1453,80 @@ class LLMService {
       if (msg.role == ChatRole.user) {
         currentToolUseIds.clear();
         toolResponseIndex = 0;
-        if (msg.content.isNotEmpty) {
-          blocks.add(anthropic.InputContentBlock.text(msg.content));
+        final addedImageB64 = <String>{};
+        bool hasTextPart = false;
+
+        if (msg.parts != null && msg.parts!.isNotEmpty) {
+          for (final part in msg.parts!) {
+            if (part is TextPart && part.text.isNotEmpty) {
+              hasTextPart = true;
+              blocks.add(anthropic.InputContentBlock.text(part.text));
+            } else if (part is ImagePart) {
+              String? b64;
+              String mime = part.mimeType;
+              if (part.bytes != null && part.bytes!.isNotEmpty) {
+                b64 = base64Encode(part.bytes!);
+                mime = _resolveImageMimeType(part.bytes, null, part.mimeType);
+              } else if (part.base64 != null &&
+                  part.base64!.trim().isNotEmpty) {
+                b64 = part.base64!.trim();
+                mime = _resolveImageMimeType(null, b64, part.mimeType);
+              }
+              if (b64 != null) {
+                if (addedImageB64.add(b64)) {
+                  blocks.add(
+                    anthropic.InputContentBlock.image(
+                      anthropic.ImageSource.base64(
+                        data: b64,
+                        mediaType: _toAnthropicImageMediaType(mime),
+                      ),
+                    ),
+                  );
+                }
+              } else if (part.url != null && part.url!.trim().isNotEmpty) {
+                blocks.add(
+                  anthropic.InputContentBlock.image(
+                    anthropic.ImageSource.url(part.url!.trim()),
+                  ),
+                );
+              }
+            } else if (part is DocumentPart) {
+              if (part.textContent != null && part.textContent!.isNotEmpty) {
+                blocks.add(
+                  anthropic.InputContentBlock.text(
+                    '[Document: ${part.fileName}]\n${part.textContent}',
+                  ),
+                );
+              }
+            }
+          }
         }
+
+        if (!hasTextPart && msg.content.isNotEmpty) {
+          blocks.insert(0, anthropic.InputContentBlock.text(msg.content));
+        }
+
         if (msg.attachments != null) {
           for (final att in msg.attachments!) {
             if (att.bytes != null &&
+                att.bytes!.isNotEmpty &&
                 att.mimeType.toLowerCase().startsWith('image/')) {
-              final base64Str = base64Encode(att.bytes!);
-              final mediaType = switch (att.mimeType.toLowerCase()) {
-                'image/png' => anthropic.ImageMediaType.png,
-                'image/webp' => anthropic.ImageMediaType.webp,
-                'image/gif' => anthropic.ImageMediaType.gif,
-                _ => anthropic.ImageMediaType.jpeg,
-              };
-              blocks.add(
-                anthropic.InputContentBlock.image(
-                  anthropic.ImageSource.base64(
-                    data: base64Str,
-                    mediaType: mediaType,
+              final b64 = base64Encode(att.bytes!);
+              if (addedImageB64.add(b64)) {
+                final mime = _resolveImageMimeType(
+                  att.bytes,
+                  null,
+                  att.mimeType,
+                );
+                blocks.add(
+                  anthropic.InputContentBlock.image(
+                    anthropic.ImageSource.base64(
+                      data: b64,
+                      mediaType: _toAnthropicImageMediaType(mime),
+                    ),
                   ),
-                ),
-              );
+                );
+              }
             }
           }
         }
@@ -1132,14 +1570,36 @@ class LLMService {
       }
     }
 
-    final List<anthropic.InputMessage> anthropicMsgs = [];
-    for (final entry in grouped) {
-      if (entry.key == anthropic.MessageRole.assistant) {
-        anthropicMsgs.add(anthropic.InputMessage.assistantBlocks(entry.value));
-      } else {
-        anthropicMsgs.add(anthropic.InputMessage.userBlocks(entry.value));
+    return [
+      for (final entry in grouped)
+        if (entry.key == anthropic.MessageRole.assistant)
+          anthropic.InputMessage.assistantBlocks(entry.value)
+        else
+          anthropic.InputMessage.userBlocks(entry.value),
+    ];
+  }
+
+  static Future<LLMResponse> _generateAnthropic(
+    LlmConfig config,
+    List<ChatMessage> messages,
+    List<MCPTool> tools,
+    String? systemPrompt,
+  ) async {
+    final client = _getAnthropicClient(config);
+
+    final systemParts = <String>[];
+    if (systemPrompt != null && systemPrompt.trim().isNotEmpty) {
+      systemParts.add(systemPrompt.trim());
+    }
+    for (final msg in messages) {
+      if (msg.role == ChatRole.system && msg.content.trim().isNotEmpty) {
+        systemParts.add(msg.content.trim());
       }
     }
+    final effectiveSystemPrompt =
+        systemParts.isNotEmpty ? systemParts.join('\n\n') : null;
+
+    final anthropicMsgs = _buildAnthropicMessages(messages);
 
     final List<anthropic.ToolDefinition> anthropicTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
@@ -1158,24 +1618,54 @@ class LLMService {
       }
     }
 
-    final response = await client.messages.create(
-      anthropic.MessageCreateRequest(
-        model: config.model.trim().isNotEmpty
-            ? config.model
-            : 'claude-3-5-sonnet-latest',
+    final model = config.model.trim().isNotEmpty
+        ? config.model.trim()
+        : 'claude-sonnet-4-6';
+    final thinking = _buildAnthropicThinkingConfig(config);
+    final thinkingEnabled =
+        config.thinking &&
+        _normalizedReasoningEffort(config)?.toLowerCase() != 'none';
+    final omitSampling =
+        thinkingEnabled || _anthropicDeprecatesSampling(model);
+    final double? effectiveTemp =
+        (!omitSampling && config.topP == null) ? config.temperature : null;
+    final double? effectiveTopP = !omitSampling ? config.topP : null;
+    final int? effectiveTopK = !omitSampling ? config.topK : null;
+    final outputConfig = _buildAnthropicOutputConfig(config);
+
+    anthropic.MessageCreateRequest buildRequest({required bool includeSampling}) {
+      return anthropic.MessageCreateRequest(
+        model: model,
         messages: anthropicMsgs,
         system: effectiveSystemPrompt != null
             ? anthropic.SystemPrompt.text(effectiveSystemPrompt)
             : null,
         tools: anthropicTools.isNotEmpty ? anthropicTools : null,
-        temperature: config.temperature,
+        temperature: includeSampling ? effectiveTemp : null,
         maxTokens: config.maxTokens > 0 ? config.maxTokens : 4096,
-        topP: config.topP,
-        topK: config.topK,
-        thinking: _buildAnthropicThinkingConfig(config),
-        outputConfig: _buildAnthropicOutputConfig(config),
-      ),
-    );
+        topP: includeSampling ? effectiveTopP : null,
+        topK: includeSampling ? effectiveTopK : null,
+        thinking: thinking,
+        outputConfig: outputConfig,
+      );
+    }
+
+    anthropic.Message response;
+    try {
+      response = await client.messages.create(
+        buildRequest(includeSampling: true),
+      );
+    } catch (e) {
+      final hadSampling =
+          effectiveTemp != null || effectiveTopP != null || effectiveTopK != null;
+      if (hadSampling && _isAnthropicSamplingDeprecatedError(e)) {
+        response = await client.messages.create(
+          buildRequest(includeSampling: false),
+        );
+      } else {
+        rethrow;
+      }
+    }
 
     final textBuffer = StringBuffer();
     final toolCalls = <LLMToolCall>[];
@@ -1199,25 +1689,7 @@ class LLMService {
     List<MCPTool> tools,
     String? systemPrompt,
   ) async* {
-    final cacheKey = 'anthropic_${config.apiKey}_${config.timeout.inSeconds}';
-    final client = _getOrCreateClient(
-      key: cacheKey,
-      create: () => anthropic.AnthropicClient(
-        config: anthropic.AnthropicConfig(
-          authProvider: anthropic.ApiKeyProvider(config.apiKey),
-          timeout: config.timeout,
-        ),
-        httpClient: httpClientFactory?.call(),
-      ),
-    );
-
-    final List<
-      MapEntry<anthropic.MessageRole, List<anthropic.InputContentBlock>>
-    >
-    grouped = [];
-
-    final List<String> currentToolUseIds = [];
-    int toolResponseIndex = 0;
+    final client = _getAnthropicClient(config);
 
     final systemParts = <String>[];
     if (systemPrompt != null && systemPrompt.trim().isNotEmpty) {
@@ -1231,91 +1703,7 @@ class LLMService {
     final effectiveSystemPrompt =
         systemParts.isNotEmpty ? systemParts.join('\n\n') : null;
 
-    for (final msg in messages) {
-      if (msg.role == ChatRole.system) continue;
-
-      final isAssistant = (msg.role == ChatRole.assistant);
-      final anthropicRole = isAssistant
-          ? anthropic.MessageRole.assistant
-          : anthropic.MessageRole.user;
-
-      final List<anthropic.InputContentBlock> blocks = [];
-      if (msg.role == ChatRole.user) {
-        currentToolUseIds.clear();
-        toolResponseIndex = 0;
-        if (msg.content.isNotEmpty) {
-          blocks.add(anthropic.InputContentBlock.text(msg.content));
-        }
-        if (msg.attachments != null) {
-          for (final att in msg.attachments!) {
-            if (att.bytes != null &&
-                att.mimeType.toLowerCase().startsWith('image/')) {
-              final base64Str = base64Encode(att.bytes!);
-              final mediaType = switch (att.mimeType.toLowerCase()) {
-                'image/png' => anthropic.ImageMediaType.png,
-                'image/webp' => anthropic.ImageMediaType.webp,
-                'image/gif' => anthropic.ImageMediaType.gif,
-                _ => anthropic.ImageMediaType.jpeg,
-              };
-              blocks.add(
-                anthropic.InputContentBlock.image(
-                  anthropic.ImageSource.base64(
-                    data: base64Str,
-                    mediaType: mediaType,
-                  ),
-                ),
-              );
-            }
-          }
-        }
-      } else if (msg.role == ChatRole.assistant) {
-        if (msg.type == MessageType.toolCall) {
-          currentToolUseIds.add(msg.id);
-          blocks.add(
-            anthropic.InputContentBlock.toolUse(
-              id: msg.id,
-              name: msg.toolName ?? '',
-              input: msg.toolArguments ?? {},
-            ),
-          );
-        } else {
-          if (msg.content.isNotEmpty) {
-            blocks.add(anthropic.InputContentBlock.text(msg.content));
-          }
-        }
-      } else if (msg.role == ChatRole.tool) {
-        String toolUseId = msg.id;
-        if (!currentToolUseIds.contains(toolUseId)) {
-          if (toolResponseIndex < currentToolUseIds.length) {
-            toolUseId = currentToolUseIds[toolResponseIndex];
-          }
-        }
-        toolResponseIndex++;
-        blocks.add(
-          anthropic.InputContentBlock.toolResultText(
-            toolUseId: toolUseId,
-            text: msg.content,
-          ),
-        );
-      }
-
-      if (blocks.isEmpty) continue;
-
-      if (grouped.isNotEmpty && grouped.last.key == anthropicRole) {
-        grouped.last.value.addAll(blocks);
-      } else {
-        grouped.add(MapEntry(anthropicRole, blocks));
-      }
-    }
-
-    final List<anthropic.InputMessage> anthropicMsgs = [];
-    for (final entry in grouped) {
-      if (entry.key == anthropic.MessageRole.assistant) {
-        anthropicMsgs.add(anthropic.InputMessage.assistantBlocks(entry.value));
-      } else {
-        anthropicMsgs.add(anthropic.InputMessage.userBlocks(entry.value));
-      }
-    }
+    final anthropicMsgs = _buildAnthropicMessages(messages);
 
     final List<anthropic.ToolDefinition> anthropicTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
@@ -1334,49 +1722,97 @@ class LLMService {
       }
     }
 
-    final stream = client.messages.createStream(
-      anthropic.MessageCreateRequest(
-        model: config.model.trim().isNotEmpty
-            ? config.model
-            : 'claude-3-5-sonnet-latest',
+    final model = config.model.trim().isNotEmpty
+        ? config.model.trim()
+        : 'claude-sonnet-4-6';
+    final thinking = _buildAnthropicThinkingConfig(config);
+    final thinkingEnabled =
+        config.thinking &&
+        _normalizedReasoningEffort(config)?.toLowerCase() != 'none';
+    final omitSampling =
+        thinkingEnabled || _anthropicDeprecatesSampling(model);
+    final double? effectiveTemp =
+        (!omitSampling && config.topP == null) ? config.temperature : null;
+    final double? effectiveTopP = !omitSampling ? config.topP : null;
+    final int? effectiveTopK = !omitSampling ? config.topK : null;
+    final outputConfig = _buildAnthropicOutputConfig(config);
+    final hadSampling =
+        effectiveTemp != null || effectiveTopP != null || effectiveTopK != null;
+
+    anthropic.MessageCreateRequest buildRequest({required bool includeSampling}) {
+      return anthropic.MessageCreateRequest(
+        model: model,
         messages: anthropicMsgs,
         system: effectiveSystemPrompt != null
             ? anthropic.SystemPrompt.text(effectiveSystemPrompt)
             : null,
         tools: anthropicTools.isNotEmpty ? anthropicTools : null,
-        temperature: config.temperature,
+        temperature: includeSampling ? effectiveTemp : null,
         maxTokens: config.maxTokens > 0 ? config.maxTokens : 4096,
-        topP: config.topP,
-        topK: config.topK,
-        thinking: _buildAnthropicThinkingConfig(config),
-        outputConfig: _buildAnthropicOutputConfig(config),
-      ),
-    );
+        topP: includeSampling ? effectiveTopP : null,
+        topK: includeSampling ? effectiveTopK : null,
+        thinking: thinking,
+        outputConfig: outputConfig,
+      );
+    }
 
     final textBuffer = StringBuffer();
     final Map<int, Map<String, dynamic>> toolCallAccumulators = {};
+    DateTime? lastHeartbeatAt;
+    const heartbeatInterval = Duration(seconds: 5);
 
-    await for (final event in stream) {
-      if (event is anthropic.ContentBlockStartEvent) {
-        final block = event.contentBlock;
-        if (block is anthropic.ToolUseBlock) {
-          toolCallAccumulators[event.index] = {
-            'id': block.id,
-            'name': block.name,
-            'arguments': StringBuffer(),
-          };
-        }
-      } else if (event is anthropic.ContentBlockDeltaEvent) {
-        final delta = event.delta;
-        if (delta is anthropic.TextDelta) {
-          textBuffer.write(delta.text);
-          yield LLMStreamChunk(textDelta: delta.text);
-        } else if (delta is anthropic.InputJsonDelta) {
-          final acc = toolCallAccumulators[event.index];
-          if (acc != null) {
-            (acc['arguments'] as StringBuffer).write(delta.partialJson);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final includeSampling = attempt == 0;
+      var emittedAnyChunk = false;
+      try {
+        final stream = client.messages.createStream(
+          buildRequest(includeSampling: includeSampling),
+        );
+
+        await for (final event in stream) {
+          if (event is anthropic.ContentBlockStartEvent) {
+            final block = event.contentBlock;
+            if (block is anthropic.ToolUseBlock) {
+              toolCallAccumulators[event.index] = {
+                'id': block.id,
+                'name': block.name,
+                'arguments': StringBuffer(),
+              };
+            }
+          } else if (event is anthropic.ContentBlockDeltaEvent) {
+            final delta = event.delta;
+            if (delta is anthropic.TextDelta) {
+              emittedAnyChunk = true;
+              textBuffer.write(delta.text);
+              yield LLMStreamChunk(textDelta: delta.text);
+            } else if (delta is anthropic.ThinkingDelta) {
+              final now = DateTime.now();
+              if (lastHeartbeatAt == null ||
+                  now.difference(lastHeartbeatAt) >= heartbeatInterval) {
+                lastHeartbeatAt = now;
+                emittedAnyChunk = true;
+                yield const LLMStreamChunk(
+                  textDelta: '',
+                  statusMessage: 'Model reasoning...',
+                );
+              }
+            } else if (delta is anthropic.InputJsonDelta) {
+              final acc = toolCallAccumulators[event.index];
+              if (acc != null) {
+                (acc['arguments'] as StringBuffer).write(delta.partialJson);
+              }
+            }
           }
         }
+        break;
+      } catch (e) {
+        if (attempt == 0 &&
+            hadSampling &&
+            !emittedAnyChunk &&
+            _isAnthropicSamplingDeprecatedError(e)) {
+          continue;
+        }
+        rethrow;
       }
     }
 
@@ -1385,10 +1821,7 @@ class LLMService {
       final id = acc['id'] as String;
       final name = acc['name'] as String;
       final argsStr = (acc['arguments'] as StringBuffer).toString();
-      Map<String, dynamic> args = {};
-      try {
-        args = jsonDecode(argsStr) as Map<String, dynamic>;
-      } catch (_) {}
+      final args = _decodeToolArguments(argsStr);
       if (name.isNotEmpty) {
         toolCalls.add(LLMToolCall(id: id, name: name, arguments: args));
       }
@@ -1407,24 +1840,26 @@ class LLMService {
   // ═══════════════════════════════════════════════════════════════
   // 3. Gemini Adapter
   // ═══════════════════════════════════════════════════════════════
-  static Future<LLMResponse> _generateGemini(
+  static LLMUsage? _mapGeminiUsage(gemini.UsageMetadata? meta) {
+    if (meta == null) return null;
+    final promptTokens = meta.promptTokenCount ?? 0;
+    final completionTokens =
+        (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0);
+    final totalTokens =
+        meta.totalTokenCount ?? (promptTokens + completionTokens);
+    return LLMUsage(
+      promptTokens: promptTokens,
+      completionTokens: completionTokens,
+      totalTokens: totalTokens,
+    );
+  }
+
+  static gemini.GenerateContentRequest _buildGeminiRequest(
     LlmConfig config,
     List<ChatMessage> messages,
     List<MCPTool> tools,
     String? systemPrompt,
-  ) async {
-    final cacheKey = 'gemini_${config.apiKey}_${config.timeout.inSeconds}';
-    final client = _getOrCreateClient(
-      key: cacheKey,
-      create: () => gemini.GoogleAIClient(
-        config: gemini.GoogleAIConfig.googleAI(
-          authProvider: gemini.ApiKeyProvider(config.apiKey),
-          timeout: config.timeout,
-        ),
-        httpClient: httpClientFactory?.call(),
-      ),
-    );
-
+  ) {
     final List<gemini.Tool> geminiTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
       final declarations = <gemini.FunctionDeclaration>[];
@@ -1433,7 +1868,7 @@ class LLMService {
           gemini.FunctionDeclaration(
             name: t.name,
             description: t.description ?? '',
-            parameters: _sanitizeGeminiSchema(t.inputSchema),
+            parameters: _sanitizeGeminiToolParameters(t.inputSchema),
           ),
         );
       }
@@ -1467,14 +1902,59 @@ class LLMService {
           lastModelFunctionNames.clear();
           geminiToolResponseIndex = 0;
           geminiRole = 'user';
-          if (msg.content.isNotEmpty) {
-            parts.add(gemini.Part.text(msg.content));
+          final addedImageB64 = <String>{};
+          bool hasTextPart = false;
+          if (msg.parts != null && msg.parts!.isNotEmpty) {
+            for (final part in msg.parts!) {
+              if (part is TextPart && part.text.isNotEmpty) {
+                hasTextPart = true;
+                parts.add(gemini.Part.text(part.text));
+              } else if (part is ImagePart) {
+                final imgBytes = part.resolvedBytes;
+                if (imgBytes != null && imgBytes.isNotEmpty) {
+                  final b64 = base64Encode(imgBytes);
+                  if (addedImageB64.add(b64)) {
+                    final mime = _resolveImageMimeType(
+                      imgBytes,
+                      null,
+                      part.mimeType,
+                    );
+                    parts.add(gemini.Part.bytes(imgBytes, mime));
+                  }
+                }
+              } else if (part is DocumentPart) {
+                if (part.textContent != null && part.textContent!.isNotEmpty) {
+                  parts.add(
+                    gemini.Part.text(
+                      '[Document: ${part.fileName}]\n${part.textContent}',
+                    ),
+                  );
+                }
+              } else if (part is AudioPart) {
+                final audioBytes = part.resolvedBytes;
+                if (audioBytes != null && audioBytes.isNotEmpty) {
+                  parts.add(gemini.Part.bytes(audioBytes, part.mimeType));
+                }
+              }
+            }
+          }
+          if (!hasTextPart && msg.content.isNotEmpty) {
+            parts.insert(0, gemini.Part.text(msg.content));
           }
           if (msg.attachments != null) {
             for (final att in msg.attachments!) {
               if (att.bytes != null &&
+                  att.bytes!.isNotEmpty &&
                   att.mimeType.toLowerCase().startsWith('image/')) {
-                parts.add(gemini.Part.bytes(att.bytes!, att.mimeType));
+                final b64 = base64Encode(att.bytes!);
+                if (addedImageB64.add(b64)) {
+                  final mime = _resolveImageMimeType(
+                    att.bytes,
+                    null,
+                    att.mimeType,
+                  );
+                  parts.add(gemini.Part.bytes(att.bytes!, mime));
+                }
               }
             }
           }
@@ -1483,10 +1963,15 @@ class LLMService {
           if (msg.type == MessageType.toolCall) {
             final fName = msg.toolName ?? 'tool';
             lastModelFunctionNames.add(fName);
+            final isFirstModelPart =
+                grouped.isEmpty || grouped.last.key != 'model';
             parts.add(
-              gemini.Part.functionCall(
-                fName,
-                args: msg.toolArguments,
+              gemini.FunctionCallPart(
+                gemini.FunctionCall(name: fName, args: msg.toolArguments),
+                thoughtSignature: _decodeGeminiThoughtSignature(
+                  msg.thoughtSignature,
+                  isFirstModelPart: isFirstModelPart,
+                ),
               ),
             );
           } else {
@@ -1495,7 +1980,7 @@ class LLMService {
             }
           }
         case ChatRole.tool:
-          geminiRole = 'function';
+          geminiRole = 'user';
           final fName = (msg.toolName != null && msg.toolName!.isNotEmpty)
               ? msg.toolName!
               : (geminiToolResponseIndex < lastModelFunctionNames.length
@@ -1520,48 +2005,124 @@ class LLMService {
       }
     }
 
-    final List<gemini.Content> contentList = [];
-    for (final entry in grouped) {
-      contentList.add(gemini.Content(role: entry.key, parts: entry.value));
-    }
+    final contentList = [
+      for (final entry in grouped)
+        gemini.Content(role: entry.key, parts: entry.value),
+    ];
 
-    final response = await client.models.generateContent(
-      model: config.model.trim().isNotEmpty ? config.model : 'gemini-2.5-flash',
-      request: gemini.GenerateContentRequest(
-        contents: contentList,
-        tools: geminiTools.isNotEmpty ? geminiTools : null,
-        systemInstruction: effectiveSystemPrompt != null
-            ? gemini.Content(parts: [gemini.Part.text(effectiveSystemPrompt)])
-            : null,
-        generationConfig: gemini.GenerationConfig(
-          temperature: config.temperature,
-          maxOutputTokens: config.maxTokens > 0 ? config.maxTokens : null,
-          topP: config.topP,
-          topK: config.topK,
-          candidateCount: 1,
-          thinkingConfig: _buildGeminiThinkingConfig(config),
-        ),
+    return gemini.GenerateContentRequest(
+      contents: contentList,
+      tools: geminiTools.isNotEmpty ? geminiTools : null,
+      systemInstruction: effectiveSystemPrompt != null
+          ? gemini.Content(parts: [gemini.Part.text(effectiveSystemPrompt)])
+          : null,
+      generationConfig: gemini.GenerationConfig(
+        temperature: config.temperature,
+        maxOutputTokens: config.maxTokens > 0 ? config.maxTokens : null,
+        topP: config.topP,
+        topK: config.topK,
+        seed: config.seed,
+        candidateCount: 1,
+        thinkingConfig: _buildGeminiThinkingConfig(config),
       ),
     );
+  }
 
-    final text = response.text ?? '';
+  static List<int>? _decodeGeminiThoughtSignature(
+    String? rawSig, {
+    required bool isFirstModelPart,
+  }) {
+    final trimmed = rawSig?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) {
+      try {
+        return base64Decode(trimmed);
+      } catch (_) {
+        return utf8.encode(trimmed);
+      }
+    }
+    if (isFirstModelPart) {
+      return utf8.encode('skip_thought_signature_validator');
+    }
+    return null;
+  }
+
+  static List<LLMToolCall> _extractGeminiToolCalls(
+    gemini.GenerateContentResponse response,
+  ) {
     final toolCalls = <LLMToolCall>[];
+    for (final part
+        in response.allParts.whereType<gemini.FunctionCallPart>()) {
+      final fc = part.functionCall;
+      final rawSig = part.thoughtSignature;
+      final encodedSig =
+          (rawSig != null && rawSig.isNotEmpty) ? base64Encode(rawSig) : null;
+      toolCalls.add(
+        LLMToolCall(
+          id: 'call_${fc.name}_${_uuid.v4()}',
+          name: fc.name,
+          arguments: Map<String, dynamic>.from(fc.args ?? {}),
+          thoughtSignature: encodedSig,
+        ),
+      );
+    }
+    return toolCalls;
+  }
 
-    final functionCalls = response.functionCalls;
-    if (functionCalls.isNotEmpty) {
-      for (final fc in functionCalls) {
-        final args = Map<String, dynamic>.from(fc.args ?? {});
-        toolCalls.add(
-          LLMToolCall(
-            id: 'call_${fc.name}_${_uuid.v4()}',
-            name: fc.name,
-            arguments: args,
-          ),
+  static bool _isGeminiTransientError(Object error) {
+    return error is gemini.ApiException &&
+        (error.statusCode == 503 || error.statusCode == 429);
+  }
+
+  static Future<LLMResponse> _generateGemini(
+    LlmConfig config,
+    List<ChatMessage> messages,
+    List<MCPTool> tools,
+    String? systemPrompt,
+  ) async {
+    final client = _getGeminiClient(config);
+    final model = _normalizeGeminiModel(config.model);
+    final request = _buildGeminiRequest(config, messages, tools, systemPrompt);
+
+    late gemini.GenerateContentResponse response;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        response = await client.models.generateContent(
+          model: model,
+          request: request,
         );
+        break;
+      } catch (e) {
+        if (attempt < 2 && _isGeminiTransientError(e)) {
+          final delay = geminiTransientRetryDelay * (1 << attempt);
+          if (delay > Duration.zero) {
+            await Future<void>.delayed(delay);
+          }
+          continue;
+        }
+        rethrow;
       }
     }
 
-    return LLMResponse(text: text, toolCalls: toolCalls);
+    final text = response.text ?? '';
+    final toolCalls = _extractGeminiToolCalls(response);
+
+    return LLMResponse(
+      text: text,
+      toolCalls: toolCalls,
+      usage: _mapGeminiUsage(response.usageMetadata),
+    );
+  }
+
+  static gemini.Schema? _sanitizeGeminiToolParameters(
+    Map<String, dynamic>? schema,
+  ) {
+    if (schema == null) return null;
+    final sanitized = _sanitizeGeminiSchema(schema);
+    if (sanitized.type == gemini.SchemaType.object &&
+        (sanitized.properties == null || sanitized.properties!.isEmpty)) {
+      return null;
+    }
+    return sanitized;
   }
 
   static gemini.Schema _sanitizeGeminiSchema(Map<String, dynamic>? schema) {
@@ -1573,6 +2134,11 @@ class LLMService {
     final desc = schema['description'] as String?;
     final properties = schema['properties'] as Map?;
     final requiredProps = (schema['required'] as List?)?.cast<String>() ?? [];
+    final rawEnum = schema['enum'] as List?;
+    final enumValues = rawEnum
+        ?.map((e) => e.toString())
+        .where((e) => e.isNotEmpty)
+        .toList();
 
     switch (typeStr) {
       case 'object':
@@ -1589,8 +2155,8 @@ class LLMService {
         return gemini.Schema(
           type: gemini.SchemaType.object,
           description: desc,
-          properties: propsMap,
-          required: requiredProps,
+          properties: propsMap.isNotEmpty ? propsMap : null,
+          required: requiredProps.isNotEmpty ? requiredProps : null,
         );
       case 'array':
         final items = schema['items'];
@@ -1615,7 +2181,13 @@ class LLMService {
           description: desc,
         );
       default:
-        return gemini.Schema(type: gemini.SchemaType.string, description: desc);
+        return gemini.Schema(
+          type: gemini.SchemaType.string,
+          description: desc,
+          enumValues: enumValues != null && enumValues.isNotEmpty
+              ? enumValues
+              : null,
+        );
     }
   }
 
@@ -1625,159 +2197,69 @@ class LLMService {
     List<MCPTool> tools,
     String? systemPrompt,
   ) async* {
-    final cacheKey = 'gemini_${config.apiKey}_${config.timeout.inSeconds}';
-    final client = _getOrCreateClient(
-      key: cacheKey,
-      create: () => gemini.GoogleAIClient(
-        config: gemini.GoogleAIConfig.googleAI(
-          authProvider: gemini.ApiKeyProvider(config.apiKey),
-          timeout: config.timeout,
-        ),
-        httpClient: httpClientFactory?.call(),
-      ),
-    );
-
-    final List<gemini.Tool> geminiTools = [];
-    if (tools.isNotEmpty && config.useNativeToolCall) {
-      final declarations = <gemini.FunctionDeclaration>[];
-      for (final t in tools) {
-        declarations.add(
-          gemini.FunctionDeclaration(
-            name: t.name,
-            description: t.description ?? '',
-            parameters: _sanitizeGeminiSchema(t.inputSchema),
-          ),
-        );
-      }
-      geminiTools.add(gemini.Tool(functionDeclarations: declarations));
-    }
-
-    final List<MapEntry<String, List<gemini.Part>>> grouped = [];
-    final List<String> lastModelFunctionNames = [];
-    int geminiToolResponseIndex = 0;
-
-    final systemParts = <String>[];
-    if (systemPrompt != null && systemPrompt.trim().isNotEmpty) {
-      systemParts.add(systemPrompt.trim());
-    }
-    for (final msg in messages) {
-      if (msg.role == ChatRole.system && msg.content.trim().isNotEmpty) {
-        systemParts.add(msg.content.trim());
-      }
-    }
-    final effectiveSystemPrompt =
-        systemParts.isNotEmpty ? systemParts.join('\n\n') : null;
-
-    for (final msg in messages) {
-      if (msg.role == ChatRole.system) continue;
-
-      final String geminiRole;
-      final List<gemini.Part> parts = [];
-
-      switch (msg.role) {
-        case ChatRole.user:
-          lastModelFunctionNames.clear();
-          geminiToolResponseIndex = 0;
-          geminiRole = 'user';
-          if (msg.content.isNotEmpty) {
-            parts.add(gemini.Part.text(msg.content));
-          }
-          if (msg.attachments != null) {
-            for (final att in msg.attachments!) {
-              if (att.bytes != null &&
-                  att.mimeType.toLowerCase().startsWith('image/')) {
-                parts.add(gemini.Part.bytes(att.bytes!, att.mimeType));
-              }
-            }
-          }
-        case ChatRole.assistant:
-          geminiRole = 'model';
-          if (msg.type == MessageType.toolCall) {
-            final fName = msg.toolName ?? 'tool';
-            lastModelFunctionNames.add(fName);
-            parts.add(
-              gemini.Part.functionCall(
-                fName,
-                args: msg.toolArguments,
-              ),
-            );
-          } else {
-            if (msg.content.isNotEmpty) {
-              parts.add(gemini.Part.text(msg.content));
-            }
-          }
-        case ChatRole.tool:
-          geminiRole = 'function';
-          final fName = (msg.toolName != null && msg.toolName!.isNotEmpty)
-              ? msg.toolName!
-              : (geminiToolResponseIndex < lastModelFunctionNames.length
-                  ? lastModelFunctionNames[geminiToolResponseIndex]
-                  : 'tool');
-          geminiToolResponseIndex++;
-          parts.add(
-            gemini.Part.functionResponse(fName, {
-              'content': msg.content,
-            }),
-          );
-        default:
-          continue;
-      }
-
-      if (parts.isEmpty) continue;
-
-      if (grouped.isNotEmpty && grouped.last.key == geminiRole) {
-        grouped.last.value.addAll(parts);
-      } else {
-        grouped.add(MapEntry(geminiRole, parts));
-      }
-    }
-
-    final List<gemini.Content> contentList = [];
-    for (final entry in grouped) {
-      contentList.add(gemini.Content(role: entry.key, parts: entry.value));
-    }
-
-    final stream = client.models.streamGenerateContent(
-      model: config.model.trim().isNotEmpty ? config.model : 'gemini-2.5-flash',
-      request: gemini.GenerateContentRequest(
-        contents: contentList,
-        tools: geminiTools.isNotEmpty ? geminiTools : null,
-        systemInstruction: effectiveSystemPrompt != null
-            ? gemini.Content(parts: [gemini.Part.text(effectiveSystemPrompt)])
-            : null,
-        generationConfig: gemini.GenerationConfig(
-          temperature: config.temperature,
-          maxOutputTokens: config.maxTokens > 0 ? config.maxTokens : null,
-          topP: config.topP,
-          topK: config.topK,
-          candidateCount: 1,
-          thinkingConfig: _buildGeminiThinkingConfig(config),
-        ),
-      ),
-    );
+    final client = _getGeminiClient(config);
+    final model = _normalizeGeminiModel(config.model);
+    final request = _buildGeminiRequest(config, messages, tools, systemPrompt);
 
     final textBuffer = StringBuffer();
     final toolCalls = <LLMToolCall>[];
+    LLMUsage? latestUsage;
+    DateTime? lastHeartbeatAt;
+    const heartbeatInterval = Duration(seconds: 5);
 
-    await for (final response in stream) {
-      final text = response.text;
-      if (text != null && text.isNotEmpty) {
-        textBuffer.write(text);
-        yield LLMStreamChunk(textDelta: text);
-      }
+    for (var attempt = 0; attempt < 3; attempt++) {
+      var emittedAnyChunk = false;
+      try {
+        final stream = client.models.streamGenerateContent(
+          model: model,
+          request: request,
+        );
 
-      final functionCalls = response.functionCalls;
-      if (functionCalls.isNotEmpty) {
-        for (final fc in functionCalls) {
-          final args = Map<String, dynamic>.from(fc.args ?? {});
-          toolCalls.add(
-            LLMToolCall(
-              id: 'call_${fc.name}_${_uuid.v4()}',
-              name: fc.name,
-              arguments: args,
-            ),
-          );
+        await for (final response in stream) {
+          if (response.usageMetadata != null) {
+            latestUsage = _mapGeminiUsage(response.usageMetadata);
+          }
+
+          final text = response.text;
+          if (text != null && text.isNotEmpty) {
+            emittedAnyChunk = true;
+            textBuffer.write(text);
+            yield LLMStreamChunk(textDelta: text);
+          } else {
+            final hasThoughtPart = response.allParts.any(
+              (p) => p is gemini.TextPart && p.thought == true,
+            );
+            if (hasThoughtPart) {
+              final now = DateTime.now();
+              if (lastHeartbeatAt == null ||
+                  now.difference(lastHeartbeatAt) >= heartbeatInterval) {
+                lastHeartbeatAt = now;
+                emittedAnyChunk = true;
+                yield const LLMStreamChunk(
+                  textDelta: '',
+                  statusMessage: 'Model reasoning...',
+                );
+              }
+            }
+          }
+
+          final extractedCalls = _extractGeminiToolCalls(response);
+          if (extractedCalls.isNotEmpty) {
+            toolCalls.addAll(extractedCalls);
+          }
         }
+        break;
+      } catch (e) {
+        if (attempt < 2 && !emittedAnyChunk && _isGeminiTransientError(e)) {
+          textBuffer.clear();
+          toolCalls.clear();
+          final delay = geminiTransientRetryDelay * (1 << attempt);
+          if (delay > Duration.zero) {
+            await Future<void>.delayed(delay);
+          }
+          continue;
+        }
+        rethrow;
       }
     }
 
@@ -1787,6 +2269,7 @@ class LLMService {
       finalResponse: LLMResponse(
         text: textBuffer.toString(),
         toolCalls: toolCalls,
+        usage: latestUsage,
       ),
     );
   }

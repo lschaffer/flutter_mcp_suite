@@ -352,7 +352,7 @@ LlmConfig? _loadLlmConfig(String path) {
 
     return LlmConfig(
       provider: provider,
-      model: (yaml['model'] as String?) ?? 'gpt-4o-mini',
+      model: (yaml['model'] as String?) ?? 'gpt-5-mini',
       apiKey: (yaml['api_key'] as String?) ?? '',
       baseUrl: (yaml['base_url'] as String?) ?? '',
       temperature: (yaml['temperature'] as num?)?.toDouble() ?? 0.2,
