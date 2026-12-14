@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'package:universal_io/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 import 'package:path/path.dart' as p;
+import '../utils/platform_io/platform_io.dart';
 
 /// User decisions when approving or denying a tool call in Human-in-the-Loop mode.
 enum ToolApprovalDecision {
@@ -103,9 +103,10 @@ class ToolPermissionSettings with ChangeNotifier {
   static String get defaultStoragePath {
     if (kIsWeb) return '';
     try {
-      final home = Platform.environment['USERPROFILE'] ??
-          Platform.environment['HOME'] ??
-          Directory.current.path;
+      final home = platformEnvVar('USERPROFILE') ??
+          platformEnvVar('HOME') ??
+          currentWorkingDirectoryPath();
+      if (home.isEmpty) return '';
       return p.join(home, '.tealkit', 'permissions.yaml');
     } catch (_) {
       return '';
@@ -119,12 +120,10 @@ class ToolPermissionSettings with ChangeNotifier {
     try {
       final path = customPath ?? defaultStoragePath;
       if (path.isEmpty) return ToolPermissionSettings();
-      final file = File(path);
-      if (!file.existsSync()) {
+      final raw = readTextFileSync(path);
+      if (raw == null) {
         return ToolPermissionSettings();
       }
-
-      final raw = file.readAsStringSync();
       // Simple parser for auto_approve_* fields
       bool? readVal;
       bool? writeVal;
@@ -161,14 +160,16 @@ class ToolPermissionSettings with ChangeNotifier {
     try {
       final path = customPath ?? defaultStoragePath;
       if (path.isEmpty) return;
-      final file = File(path);
-      file.parent.createSync(recursive: true);
-      file.writeAsStringSync('''# TealKit Human-in-the-Loop Tool Permissions
+      writeTextFileSync(
+        path,
+        '''# TealKit Human-in-the-Loop Tool Permissions
 auto_approve_read: $autoApproveRead
 auto_approve_write: $autoApproveWrite
 auto_approve_execute: $autoApproveExecute
 auto_approve_network: $autoApproveNetwork
-''');
+''',
+        createParent: true,
+      );
     } catch (_) {}
   }
 

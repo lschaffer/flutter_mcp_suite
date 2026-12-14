@@ -462,3 +462,33 @@ Because `isTextFile('application/pdf', name)` is `false` and `mime.startsWith('i
   - If a non-text, non-image attachment (e.g. `.pdf`) cannot be extracted, append a brief system/user note (`[Attached binary file: ${att.name} (${att.mimeType}) — text extraction unavailable]`) instead of silently dropping it, so the LLM knows what was attached.
 - [x] **Unit Test (`flutter_ui_mcp_core/test/`):**
   - Verify `sendMessage` with an `application/pdf` `MessageAttachment` invokes `attachmentTextExtractor`, injects the extracted text into the prompt sent to `LLMService` (even when `isMultiModal == false`), and does not silently drop it.
+
+
+---
+
+## 20. `dart_mcp_core` — Sanitize Orphan `tool_result` & Unmatched `tool_use` Blocks in `_buildAnthropicMessages`
+
+**File:** `dart_mcp_core/lib/src/llm/llm_service.dart` (`_buildAnthropicMessages`, lines 1455–1580)
+
+### Root Cause Observed
+When resuming or continuing a trimmed/interrupted coding session with Anthropic Claude (`claude-haiku-5-5`, `claude-sonnet-4-6`, etc.), the Anthropic Messages API rejects the request with:
+```text
+ApiException(400): messages.0.content.2: unexpected `tool_use_id` found in `tool_result` blocks: tool_1797018767474425_1.
+Each `tool_result` block must have a corresponding `tool_use` block in the previous message.
+```
+In `_buildAnthropicMessages` (lines 1548–1562):
+- Even when `currentToolUseIds` is empty (e.g. an orphan `ChatRole.tool` message at `messages.0` or after a `user` message), the method still emits `anthropic.InputContentBlock.toolResultText(toolUseId: toolUseId, text: msg.content)`.
+- Similarly, if a session was cancelled mid-turn, an `assistant` message may contain `tool_use` blocks with no corresponding `tool_result` blocks in the next `user` message, which Anthropic also rejects with HTTP 400.
+
+### Required Fixes (`dart_mcp_core 1.5.25`)
+- [ ] **Convert orphan `ChatRole.tool` messages to plain text in `_buildAnthropicMessages`:**
+  - Track the `Set<String>` / `List<String>` of `tool_use` IDs strictly from the **immediately preceding `assistant` message** (reset whenever a `user` message is finalized or a new `assistant` turn starts).
+  - Only emit `anthropic.InputContentBlock.toolResultText(toolUseId: resolvedId, text: msg.content)` if `grouped.isNotEmpty && grouped.last.key == anthropic.MessageRole.assistant` (or merging into a `user` message directly following that `assistant` message) AND `resolvedId` matches an unused `tool_use` ID from that immediately preceding `assistant` message.
+  - For any orphan `ChatRole.tool` message (no matching `tool_use` in the immediately preceding `assistant` message), convert it to a plain text block: `anthropic.InputContentBlock.text('[Tool result (${msg.toolName ?? 'tool'}): ${msg.content}]')` — matching the orphan-tool fallback in `sanitizeOpenAiCompatibleMessages`.
+- [ ] **Handle unmatched `tool_use` blocks & leading `assistant` turns:**
+  - After building `grouped`, verify that every `tool_use` block in an `assistant` message has a matching `tool_result` block in the immediately following `user` message; if not (e.g. cancelled turn or last message before a fresh user prompt), either append a synthetic `tool_result` (`'Tool call interrupted before completion.'`) or convert the unmatched `tool_use` block to a plain text summary so Anthropic never returns HTTP 400.
+  - Ensure `grouped.first` is always `anthropic.MessageRole.user` (drop or convert leading `assistant` messages if a trimmed session starts with `assistant`).
+- [ ] **Unit Tests (`dart_mcp_core/test/anthropic_provider_test.dart`):**
+  - Verify a history starting with `[ChatRole.user, ChatRole.tool(id: 'orphan_1'), ChatRole.user]` produces zero `tool_result` blocks in `messages[0]` and converts the orphan tool message to text.
+  - Verify a history with an interrupted `assistant(toolCall)` followed immediately by `ChatRole.user` (without a `ChatRole.tool` response) does not leave an unmatched `tool_use` block.
+  - Verify normal `user -> assistant(toolCall) -> tool(matching id) -> assistant` turns still emit proper `tool_use` / `tool_result` pairs.

@@ -1,15 +1,13 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:share_plus/share_plus.dart';
-import 'package:universal_io/io.dart';
-import 'dart:typed_data';
+import '../utils/platform_io/platform_io.dart';
 
 /// Result returned by [ExportDocumentDialog] containing both the saved
 /// destination path/URI and the in-memory exported bytes so mobile share
@@ -124,7 +122,7 @@ class DocumentExportService {
     );
 
     if (result != null && result.savedPath.isNotEmpty && context.mounted) {
-      final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+      final isMobile = !kIsWeb && isMobilePlatform;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Row(
@@ -151,67 +149,9 @@ class DocumentExportService {
     }
   }
 
-  static bool _isWritableDirectory(String dirPath) {
-    try {
-      final dir = Directory(dirPath);
-      if (!dir.existsSync()) return false;
-      final probe = File(p.join(dirPath, '.export_probe_${DateTime.now().microsecondsSinceEpoch}'));
-      probe.writeAsBytesSync(const []);
-      probe.deleteSync();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
   static Future<String> _resolveDefaultDirectory(String? workspaceDirectory) async {
     if (kIsWeb) return '';
-
-    if (workspaceDirectory != null &&
-        workspaceDirectory.isNotEmpty &&
-        _isWritableDirectory(workspaceDirectory)) {
-      return workspaceDirectory;
-    }
-
-    try {
-      if (Platform.isAndroid) {
-        const publicDocs = '/storage/emulated/0/Documents';
-        if (_isWritableDirectory(publicDocs)) return publicDocs;
-        final extDir = await getExternalStorageDirectory();
-        if (extDir != null && extDir.existsSync()) return extDir.path;
-        final appDocs = await getApplicationDocumentsDirectory();
-        return appDocs.path;
-      }
-
-      if (Platform.isIOS) {
-        final appDocs = await getApplicationDocumentsDirectory();
-        return appDocs.path;
-      }
-
-      if (Platform.isWindows) {
-        final userProfile = Platform.environment['USERPROFILE'];
-        if (userProfile != null) {
-          final docs = p.join(userProfile, 'Documents');
-          if (Directory(docs).existsSync()) return docs;
-          final downloads = p.join(userProfile, 'Downloads');
-          if (Directory(downloads).existsSync()) return downloads;
-        }
-        final appDocs = await getApplicationDocumentsDirectory();
-        return appDocs.path;
-      }
-
-      if (Platform.isMacOS || Platform.isLinux) {
-        final home = Platform.environment['HOME'];
-        if (home != null) {
-          final docs = p.join(home, 'Documents');
-          if (_isWritableDirectory(docs)) return docs;
-        }
-        final appDocs = await getApplicationDocumentsDirectory();
-        return appDocs.path;
-      }
-    } catch (_) {}
-
-    return Directory.current.path;
+    return resolveDefaultExportDirectory(workspaceDirectory);
   }
 
   static Future<void> _openExportedFile(
@@ -220,34 +160,22 @@ class DocumentExportService {
   }) async {
     if (kIsWeb) return;
     try {
-      if (Platform.isAndroid || Platform.isIOS) {
+      Rect? origin;
+      if (isMobilePlatform) {
         final box = (context != null && context.mounted)
             ? context.findRenderObject() as RenderBox?
             : null;
-        final origin = (box != null && box.hasSize)
-            ? box.localToGlobal(Offset.zero) & box.size
-            : null;
-
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [
-              XFile.fromData(
-                result.bytes,
-                name: result.fileName,
-                mimeType: result.mimeType,
-              ),
-            ],
-            text: result.fileName,
-            sharePositionOrigin: origin,
-          ),
-        );
-      } else if (Platform.isWindows) {
-        await Process.run('cmd.exe', ['/c', 'start', '', result.savedPath]);
-      } else if (Platform.isMacOS) {
-        await Process.run('open', [result.savedPath]);
-      } else {
-        await Process.run('xdg-open', [result.savedPath]);
+        if (box != null && box.hasSize) {
+          origin = box.localToGlobal(Offset.zero) & box.size;
+        }
       }
+      await openOrShareExportedFile(
+        savedPath: result.savedPath,
+        fileName: result.fileName,
+        mimeType: result.mimeType,
+        bytes: result.bytes,
+        sharePositionOrigin: origin,
+      );
     } catch (e, st) {
       debugPrint('DocumentExportService: Failed to open/share exported file: $e\n$st');
       if (context != null && context.mounted) {
@@ -1331,7 +1259,7 @@ class _ExportDocumentDialogState extends State<ExportDocumentDialog> {
   Future<void> _chooseFolder() async {
     final pickedUri = await FilePicker.pickDirectory(
       dialogTitle: 'Select Destination Folder for Export',
-      initialDirectory: Directory(_dirCtrl.text).existsSync() ? _dirCtrl.text : null,
+      initialDirectory: directoryExistsSync(_dirCtrl.text) ? _dirCtrl.text : null,
     );
     if (pickedUri != null && mounted) {
       final pathStr = pickedUri.scheme == 'file'
@@ -1347,12 +1275,12 @@ class _ExportDocumentDialogState extends State<ExportDocumentDialog> {
 
   /// Whether to save via OS/browser save sheet (`FilePicker.saveFile(bytes: ...)`)
   /// instead of a local desktop directory picker + `dart:io` `File.writeAsBytes`.
-  bool get _useSaveDialog => kIsWeb || Platform.isAndroid || Platform.isIOS;
+  bool get _useSaveDialog => kIsWeb || isMobilePlatform;
 
   Future<void> _doExport() async {
     final useSaveDialog = _useSaveDialog;
     final dir = _dirCtrl.text.trim();
-    if (!useSaveDialog && (dir.isEmpty || !Directory(dir).existsSync())) {
+    if (!useSaveDialog && (dir.isEmpty || !directoryExistsSync(dir))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please select a valid destination folder.')),
       );
@@ -1431,8 +1359,7 @@ class _ExportDocumentDialogState extends State<ExportDocumentDialog> {
       }
 
       final targetPath = p.join(dir, fullFileName);
-      final file = File(targetPath);
-      await file.writeAsBytes(bytes);
+      await writeBytesFile(targetPath, bytes);
 
       if (mounted) {
         Navigator.pop(

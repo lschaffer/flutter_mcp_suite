@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:universal_io/io.dart' show Platform;
 import 'package:dart_mcp_core/dart_mcp_core.dart';
+import '../utils/platform_io/platform_io.dart';
 import '../../playground_controller.dart';
 import 'remote_mcp_dialog.dart';
 import 'edit_mcp_dialog.dart';
@@ -944,7 +944,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                     decoration: InputDecoration(
                       labelText: 'Terminal Shell (terminal_exec)',
                       hintText: TerminalExecTool.defaultShellForPlatform(
-                        operatingSystem: Platform.operatingSystem,
+                        operatingSystem: platformOperatingSystem,
                       ),
                       helperText:
                           'Select a preset or type a custom shell executable path',
@@ -964,7 +964,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                         itemBuilder: (_) => [
                           for (final preset
                               in TerminalExecTool.shellPresetsForPlatform(
-                                operatingSystem: Platform.operatingSystem,
+                                operatingSystem: platformOperatingSystem,
                               ))
                             PopupMenuItem<String>(
                               value: preset,

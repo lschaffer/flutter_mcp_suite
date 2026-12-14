@@ -1,3 +1,9 @@
+## 1.5.34
+
+* **Full WebAssembly (`wasm-ready`) Support & `pub.dev` Metadata (`pubspec.yaml`)**:
+  * Aligned `dart_mcp_core` (`^1.5.25`) and `flutter_ui_mcp_core` (`^1.5.31`) removing `universal_io` for 160/160 `pub.dev` points and `wasm-ready` compatibility.
+  * Added `issue_tracker`, `topics`, and native `screenshots` metadata in `pubspec.yaml`.
+
 ## 1.5.33
 
 * **WebAssembly / WebGPU Example Support & `hf://` URL Loading (`embedded_llm_adapter.dart`, `example/`)**:

@@ -1,3 +1,9 @@
+## 1.5.31
+
+* **Full WebAssembly (`wasm-ready`) Compatibility & `pub.dev` Metadata (`platform_io/`, `pubspec.yaml`)**:
+  * Removed `universal_io` dependency and isolated all `dart:io`, `path_provider`, and `share_plus` calls in `playground_controller.dart`, `settings_drawer.dart`, `tool_permission_service.dart`, and `document_export_service.dart` behind conditional `dart.library.io` imports (`src/utils/platform_io/platform_io.dart`) for 160/160 `pub.dev` points and `wasm-ready` support.
+  * Added `issue_tracker`, `topics`, and native `screenshots` metadata in `pubspec.yaml`; aligned `dart_mcp_core` (`^1.5.25`).
+
 ## 1.5.30
 
 * **PDF / DOCX Attachment Text Extraction Hook (`playground_controller.dart`)**:

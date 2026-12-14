@@ -1,3 +1,9 @@
+## 1.5.25
+
+- **WASM Compatibility & `pub.dev` Discoverability Metadata (`execution_limits.dart`, `local_mcp_client.dart`, `pubspec.yaml`)**:
+  - Removed `universal_io` dependency and isolated native `File` / `Directory` session rotation helpers behind conditional `dart.library.io` imports (`execution_limits_io_stub.dart` / `execution_limits_io.dart`) and direct `dart:io` inside `local_mcp_client.dart` (already conditionally exported) for full WebAssembly (`wasm-ready`) compatibility.
+  - Added `issue_tracker`, `topics`, and native `screenshots` metadata in `pubspec.yaml`.
+
 ## 1.5.24
 
 - **Non-Blocking Isolate-Backed `FsGrepTool` & `FsFindTool` (`coding_tools.dart`, `coding_tools_stub.dart`)**:

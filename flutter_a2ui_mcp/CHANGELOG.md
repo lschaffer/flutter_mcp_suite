@@ -1,3 +1,9 @@
+## 1.2.15
+
+- **Full WebAssembly (`wasm-ready`) Support & `pub.dev` Metadata (`pubspec.yaml`)**:
+  - Aligned `dart_mcp_core` (`^1.5.25`) and `flutter_ui_mcp_core` (`^1.5.31`) removing `universal_io` for 160/160 `pub.dev` points and `wasm-ready` compatibility.
+  - Added `issue_tracker`, `topics`, and native `screenshots` metadata in `pubspec.yaml`.
+
 ## 1.2.14
 
 - **A2UI Surface Material Bridge & Tool-Loop Guard (`flutter_a2ui_mcp.dart`, `a2ui_chat_controller.dart`)**:

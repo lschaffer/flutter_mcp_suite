@@ -1,8 +1,24 @@
 name: flutter_ui_mcp_core
 description: "Shared UI components, dialogs, drawers, controllers, and services for the Flutter MCP Suite ecosystem."
-version: 1.5.30
+version: 1.5.31
 homepage: https://github.com/lschaffer/flutter_mcp_suite
 repository: https://github.com/lschaffer/flutter_mcp_suite/tree/main/flutter_ui_mcp_core
+issue_tracker: https://github.com/lschaffer/flutter_mcp_suite/issues
+
+topics:
+  - mcp
+  - llm
+  - ai
+  - agent
+  - chat-ui
+
+screenshots:
+  - description: 'Human-in-the-loop (HITL) tool approval dialog with risk badges and parameter preview.'
+    path: screenshots/hitl_tool_approval.png
+  - description: 'Plan mode guard with structured Markdown, PDF, and DOCX document export.'
+    path: screenshots/document_export_plan.png
+  - description: 'Multi-provider LLM profile configuration with live model fetching and token pricing.'
+    path: screenshots/llm_config_settings.png
 
 platforms:
   android:
@@ -20,8 +36,7 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.13.0
-  dart_mcp_core: ^1.5.24
-  universal_io: ^2.3.1
+  dart_mcp_core: ^1.5.25
   http: ^1.7.0
   uuid: ^4.7.0
   shared_preferences: ^2.5.6

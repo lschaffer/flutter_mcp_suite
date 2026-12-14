@@ -1,4 +1,5 @@
-import 'package:universal_io/io.dart';
+import 'execution_limits_io_stub.dart'
+    if (dart.library.io) 'execution_limits_io.dart' as io;
 import 'package:path/path.dart' as p;
 
 /// Configuration and runtime limits for MCP conversations, tool calls, and sessions.
@@ -86,13 +87,9 @@ class SessionRotator {
 
     bool needsRotation = false;
     if (_currentSessionFilePath != null) {
-      final file = File(_currentSessionFilePath!);
-      if (file.existsSync()) {
-        try {
-          if (file.lengthSync() >= maxSizeBytes) {
-            needsRotation = true;
-          }
-        } catch (_) {}
+      final length = io.fileLengthIfExistsSync(_currentSessionFilePath!);
+      if (length != null && length >= maxSizeBytes) {
+        needsRotation = true;
       }
     }
 
@@ -101,10 +98,7 @@ class SessionRotator {
     }
 
     if (_currentSessionFilePath == null || needsRotation) {
-      final dir = Directory(sessionDir);
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
+      io.ensureDirectorySync(sessionDir);
       final ts = DateTime.now()
           .toIso8601String()
           .substring(0, 19)

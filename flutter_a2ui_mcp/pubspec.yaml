@@ -1,8 +1,24 @@
 name: flutter_a2ui_mcp
 description: "Dynamic Agent-to-User Interface (A2UI) widget for Flutter. Connect to LLMs, execute MCP tools, and render dynamic interactive generative A2UI widgets."
-version: 1.2.14
+version: 1.2.15
 homepage: https://github.com/lschaffer/flutter_mcp_suite
 repository: https://github.com/lschaffer/flutter_mcp_suite/tree/main/flutter_a2ui_mcp
+issue_tracker: https://github.com/lschaffer/flutter_mcp_suite/issues
+
+topics:
+  - a2ui
+  - mcp
+  - generative-ui
+  - ai
+  - llm
+
+screenshots:
+  - description: 'Unified A2UI MCP showcase gallery rendering interactive generative Flutter surfaces.'
+    path: screenshots/a2ui_showcase_gallery.png
+  - description: 'A2UI Autonomous Multi-Agent Mission Control with swarm timeline and approval gates.'
+    path: screenshots/a2ui_multiagent_control.png
+  - description: 'A2UI Smart Home IoT Studio with live thermostat, device controls, and energy telemetry.'
+    path: screenshots/a2ui_smarthome_studio.png
 
 platforms:
   android:
@@ -20,8 +36,8 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.13.0
-  dart_mcp_core: ^1.5.24
-  flutter_ui_mcp_core: ^1.5.30
+  dart_mcp_core: ^1.5.25
+  flutter_ui_mcp_core: ^1.5.31
   a2ui_flutter: ^0.6.0
   a2ui_core: ^0.10.0
   a2ui_agent: ^0.6.0

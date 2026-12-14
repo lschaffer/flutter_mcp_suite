@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:universal_io/io.dart';
+import 'dart:io';
 import 'package:path/path.dart' as p;
 import '../models/models.dart';
 import 'mcp_client.dart';

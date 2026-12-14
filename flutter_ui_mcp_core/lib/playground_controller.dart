@@ -4,9 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:universal_io/io.dart' show Platform;
 import 'package:uuid/uuid.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
+import 'src/utils/platform_io/platform_io.dart';
 import 'src/models/skill_def.dart';
 import 'src/models/system_prompt_template.dart';
 import 'src/models/workflow_def.dart';
@@ -787,7 +787,7 @@ class PlaygroundController extends ChangeNotifier {
 
   static const _kTerminalShell = 'mcp_playground_terminal_shell';
   String _terminalShell = TerminalExecTool.defaultShellForPlatform(
-    operatingSystem: kIsWeb ? 'linux' : Platform.operatingSystem,
+    operatingSystem: kIsWeb ? 'linux' : platformOperatingSystem,
   );
 
   /// Active terminal shell preset or executable path used by [TerminalExecTool]
@@ -816,7 +816,7 @@ class PlaygroundController extends ChangeNotifier {
     final effective = trimmed.isNotEmpty
         ? trimmed
         : TerminalExecTool.defaultShellForPlatform(
-            operatingSystem: kIsWeb ? 'linux' : Platform.operatingSystem,
+            operatingSystem: kIsWeb ? 'linux' : platformOperatingSystem,
           );
     _terminalShell = effective;
     for (final tool in _localTools) {

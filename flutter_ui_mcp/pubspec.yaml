@@ -1,8 +1,24 @@
 name: flutter_ui_mcp
 description: "Interactive AI Agent widget for Flutter. Connect to any LLM provider, register Dart-native tools, remote HTTP MCP servers, and local Node.js or Python subprocesses."
-version: 1.5.30
+version: 1.5.31
 homepage: https://github.com/lschaffer/flutter_mcp_suite
 repository: https://github.com/lschaffer/flutter_mcp_suite/tree/main/flutter_ui_mcp
+issue_tracker: https://github.com/lschaffer/flutter_mcp_suite/issues
+
+topics:
+  - mcp
+  - llm
+  - ai
+  - agent
+  - chatbot
+
+screenshots:
+  - description: 'Unified Flutter UI MCP showcase gallery with multi-provider chat and inspector.'
+    path: screenshots/showcase_gallery.png
+  - description: 'Autonomous sub-agent delegation and hierarchical execution log view.'
+    path: screenshots/subagent_orchestrator.png
+  - description: 'Progressive two-tier MCP tool discovery with on-demand schema loading.'
+    path: screenshots/progressive_mcp_tools.png
 
 platforms:
   android:
@@ -20,8 +36,8 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.13.0
-  dart_mcp_core: ^1.5.24
-  flutter_ui_mcp_core: ^1.5.30
+  dart_mcp_core: ^1.5.25
+  flutter_ui_mcp_core: ^1.5.31
   http: ^1.7.0
   uuid: ^4.7.0
   shared_preferences: ^2.5.6

@@ -1,3 +1,9 @@
+## 1.5.31
+
+* **Full WebAssembly (`wasm-ready`) Support & `pub.dev` Metadata (`pubspec.yaml`)**:
+  * Aligned `dart_mcp_core` (`^1.5.25`) and `flutter_ui_mcp_core` (`^1.5.31`) removing `universal_io` for 160/160 `pub.dev` points and `wasm-ready` compatibility.
+  * Added `issue_tracker`, `topics`, and native `screenshots` metadata in `pubspec.yaml`.
+
 ## 1.5.30
 
 * **Attachment Extractor Pass-Through & Documentation (`flutter_ui_mcp_widget.dart`, `README.md`)**:
