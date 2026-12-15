@@ -1,3 +1,8 @@
+## 1.5.32
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.26`) with Anthropic `tool_use`/`tool_result` sanitization, bracketed `[tool call] <name>({...})` textual tool-call parsing & early stream termination, and neutral prose transcript formatting in `ContextCompressor` / `RetrieveMemoryTool`.
+
 ## 1.5.31
 
 * **Full WebAssembly (`wasm-ready`) Compatibility & `pub.dev` Metadata (`platform_io/`, `pubspec.yaml`)**:

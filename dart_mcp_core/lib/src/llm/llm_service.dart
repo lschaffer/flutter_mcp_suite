@@ -1438,8 +1438,8 @@ class LLMService {
     >
     grouped = [];
 
-    final List<String> currentToolUseIds = [];
-    int toolResponseIndex = 0;
+    final List<String> pendingAssistantToolUseIds = [];
+    bool canAcceptToolResult = false;
 
     for (final msg in messages) {
       if (msg.role == ChatRole.system) continue;
@@ -1451,8 +1451,6 @@ class LLMService {
 
       final List<anthropic.InputContentBlock> blocks = [];
       if (msg.role == ChatRole.user) {
-        currentToolUseIds.clear();
-        toolResponseIndex = 0;
         final addedImageB64 = <String>{};
         bool hasTextPart = false;
 
@@ -1530,35 +1528,66 @@ class LLMService {
             }
           }
         }
+
+        if (blocks.isEmpty) continue;
+        pendingAssistantToolUseIds.clear();
+        canAcceptToolResult = false;
       } else if (msg.role == ChatRole.assistant) {
         if (msg.type == MessageType.toolCall) {
-          currentToolUseIds.add(msg.id);
+          final continuingAssistant =
+              grouped.isNotEmpty &&
+              grouped.last.key == anthropic.MessageRole.assistant;
+          if (!continuingAssistant) {
+            pendingAssistantToolUseIds.clear();
+          }
+          var toolUseId = msg.id.trim().isNotEmpty
+              ? msg.id.trim()
+              : 'toolu_${_uuid.v4()}';
+          if (pendingAssistantToolUseIds.contains(toolUseId)) {
+            toolUseId = '${toolUseId}_${pendingAssistantToolUseIds.length}';
+          }
+          pendingAssistantToolUseIds.add(toolUseId);
+          canAcceptToolResult = true;
           blocks.add(
             anthropic.InputContentBlock.toolUse(
-              id: msg.id,
+              id: toolUseId,
               name: msg.toolName ?? '',
               input: msg.toolArguments ?? {},
             ),
           );
         } else {
-          if (msg.content.isNotEmpty) {
-            blocks.add(anthropic.InputContentBlock.text(msg.content));
+          if (msg.content.isEmpty) continue;
+          if (grouped.isEmpty ||
+              grouped.last.key != anthropic.MessageRole.assistant) {
+            pendingAssistantToolUseIds.clear();
+            canAcceptToolResult = false;
           }
+          blocks.add(anthropic.InputContentBlock.text(msg.content));
         }
       } else if (msg.role == ChatRole.tool) {
-        String toolUseId = msg.id;
-        if (!currentToolUseIds.contains(toolUseId)) {
-          if (toolResponseIndex < currentToolUseIds.length) {
-            toolUseId = currentToolUseIds[toolResponseIndex];
+        String? resolvedId;
+        if (canAcceptToolResult && pendingAssistantToolUseIds.isNotEmpty) {
+          if (pendingAssistantToolUseIds.contains(msg.id)) {
+            resolvedId = msg.id;
+            pendingAssistantToolUseIds.remove(msg.id);
+          } else {
+            resolvedId = pendingAssistantToolUseIds.removeAt(0);
           }
         }
-        toolResponseIndex++;
-        blocks.add(
-          anthropic.InputContentBlock.toolResultText(
-            toolUseId: toolUseId,
-            text: msg.content,
-          ),
-        );
+        if (resolvedId != null) {
+          blocks.add(
+            anthropic.InputContentBlock.toolResultText(
+              toolUseId: resolvedId,
+              text: msg.content,
+            ),
+          );
+        } else {
+          blocks.add(
+            anthropic.InputContentBlock.text(
+              '[Tool result (${msg.toolName ?? 'tool'}): ${msg.content}]',
+            ),
+          );
+        }
       }
 
       if (blocks.isEmpty) continue;
@@ -1567,6 +1596,118 @@ class LLMService {
         grouped.last.value.addAll(blocks);
       } else {
         grouped.add(MapEntry(anthropicRole, blocks));
+      }
+    }
+
+    // 2a. Ensure grouped.first is always anthropic.MessageRole.user.
+    while (grouped.isNotEmpty &&
+        grouped.first.key != anthropic.MessageRole.user) {
+      if (grouped.length == 1) {
+        final converted = <anthropic.InputContentBlock>[];
+        for (final block in grouped.first.value) {
+          if (block is anthropic.TextInputBlock) {
+            converted.add(block);
+          } else if (block is anthropic.ToolUseInputBlock) {
+            converted.add(
+              anthropic.InputContentBlock.text('Executed tool ${block.name}'),
+            );
+          }
+        }
+        if (converted.isEmpty) {
+          grouped.removeAt(0);
+        } else {
+          grouped[0] = MapEntry(anthropic.MessageRole.user, converted);
+        }
+        break;
+      } else {
+        grouped.removeAt(0);
+      }
+    }
+
+    // 2b. Validate every ToolResultInputBlock in every user message matches an
+    // unused ToolUseInputBlock in the immediately preceding assistant message.
+    for (int idx = 0; idx < grouped.length; idx++) {
+      if (grouped[idx].key != anthropic.MessageRole.user) continue;
+      final prevToolUseIds = <String>{};
+      if (idx > 0 && grouped[idx - 1].key == anthropic.MessageRole.assistant) {
+        for (final prevBlock in grouped[idx - 1].value) {
+          if (prevBlock is anthropic.ToolUseInputBlock) {
+            prevToolUseIds.add(prevBlock.id);
+          }
+        }
+      }
+      final seenResultIds = <String>{};
+      final userBlocks = grouped[idx].value;
+      for (int j = 0; j < userBlocks.length; j++) {
+        final b = userBlocks[j];
+        if (b is anthropic.ToolResultInputBlock) {
+          if (prevToolUseIds.contains(b.toolUseId) &&
+              seenResultIds.add(b.toolUseId)) {
+            continue;
+          }
+          final textParts = <String>[];
+          if (b.content != null) {
+            for (final item in b.content!) {
+              if (item is anthropic.ToolResultTextContent &&
+                  item.text.isNotEmpty) {
+                textParts.add(item.text);
+              }
+            }
+          }
+          final extractedText = textParts.join('\n');
+          userBlocks[j] = anthropic.InputContentBlock.text(
+            '[Tool result: $extractedText]',
+          );
+        }
+      }
+    }
+
+    // 2c. Ensure every ToolUseInputBlock in an assistant message has a matching
+    // ToolResultInputBlock in the immediately following user message.
+    for (int idx = 0; idx < grouped.length; idx++) {
+      if (grouped[idx].key != anthropic.MessageRole.assistant) continue;
+      final toolUseIds = <String>[];
+      for (final block in grouped[idx].value) {
+        if (block is anthropic.ToolUseInputBlock) {
+          toolUseIds.add(block.id);
+        }
+      }
+      if (toolUseIds.isEmpty) continue;
+
+      final nextIsUser =
+          idx + 1 < grouped.length &&
+          grouped[idx + 1].key == anthropic.MessageRole.user;
+      final matchedResultIds = <String>{};
+      int insertAt = 0;
+      if (nextIsUser) {
+        final nextBlocks = grouped[idx + 1].value;
+        for (int j = 0; j < nextBlocks.length; j++) {
+          final b = nextBlocks[j];
+          if (b is anthropic.ToolResultInputBlock) {
+            matchedResultIds.add(b.toolUseId);
+            insertAt = j + 1;
+          }
+        }
+      }
+
+      final syntheticBlocks = <anthropic.InputContentBlock>[];
+      for (final id in toolUseIds) {
+        if (!matchedResultIds.contains(id)) {
+          syntheticBlocks.add(
+            anthropic.InputContentBlock.toolResultText(
+              toolUseId: id,
+              text: 'Tool call interrupted before completion.',
+            ),
+          );
+        }
+      }
+
+      if (syntheticBlocks.isNotEmpty) {
+        if (nextIsUser) {
+          grouped[idx + 1].value.insertAll(insertAt, syntheticBlocks);
+        } else {
+          grouped.add(MapEntry(anthropic.MessageRole.user, syntheticBlocks));
+        }
       }
     }
 
@@ -2633,6 +2774,10 @@ class LLMService {
         tailLower.contains('<|tool_call|>')) {
       return true;
     }
+    if (RegExp(r'\}\s*\)').hasMatch(tail) &&
+        RegExp(r'\[tool[\s_-]?call\]', caseSensitive: false).hasMatch(buffer)) {
+      return true;
+    }
     if (tail.contains('```')) {
       final fenceCount = '```'.allMatches(buffer).length;
       if (fenceCount >= 2 && fenceCount.isEven) {
@@ -2642,12 +2787,11 @@ class LLMService {
     return false;
   }
 
-  /// Safely decodes OpenAI/llama.cpp `function.arguments` strings, handling
-  /// empty strings and double-encoded JSON strings (a JSON string whose decoded
-  /// value is another JSON string).
-  static Map<String, dynamic> _decodeToolArguments(String raw) {
+  /// Attempts to decode a JSON object string (including double-encoded JSON
+  /// strings). Returns `null` if [raw] does not decode to a JSON object.
+  static Map<String, dynamic>? _tryDecodeToolObject(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return {};
+    if (trimmed.isEmpty) return null;
     try {
       dynamic decoded = jsonDecode(trimmed);
       if (decoded is String) {
@@ -2657,14 +2801,21 @@ class LLMService {
         return Map<String, dynamic>.from(decoded);
       }
     } catch (_) {}
-    return {};
+    return null;
+  }
+
+  /// Safely decodes OpenAI/llama.cpp `function.arguments` strings, handling
+  /// empty strings and double-encoded JSON strings (a JSON string whose decoded
+  /// value is another JSON string).
+  static Map<String, dynamic> _decodeToolArguments(String raw) {
+    return _tryDecodeToolObject(raw) ?? {};
   }
 
   /// Strictly extracts textual tool calls emitted by local `llama.cpp` models
   /// (Qwen2.5-Coder fenced JSON, `<tool_call>`/`<tools>` JSON or OmniCoder XML
   /// `<function=NAME><parameter=KEY>VALUE</parameter></function>`, Gemma4
-  /// `<|tool_call>call:NAME{...}<tool_call|>`, or bare JSON objects) when native
-  /// `tool_calls` are empty.
+  /// `<|tool_call>call:NAME{...}<tool_call|>`, `[tool call] NAME({...})`,
+  /// or bare JSON objects) when native `tool_calls` are empty.
   ///
   /// Only accepts calls whose `name` matches an available tool in [tools] and
   /// whose arguments decode to a JSON object (`Map<String, dynamic>`). Strips
@@ -2749,6 +2900,48 @@ class LLMService {
         }
       }
       scanPos = afterNamePos;
+    }
+
+    // 2b. Bracketed `[tool call] NAME({...})` textual tool calls
+    final bracketStartRegex = RegExp(
+      r'\[tool[\s_-]?call\]\s*:?\s*([A-Za-z0-9_.:-]+)\s*\(\s*',
+      caseSensitive: false,
+    );
+    int bracketScanPos = 0;
+    while (bracketScanPos < text.length) {
+      final bm = bracketStartRegex.firstMatch(text.substring(bracketScanPos));
+      if (bm == null) break;
+      final matchStart = bracketScanPos + bm.start;
+      final name = bm.group(1)!.trim();
+      final afterOpenParenPos = bracketScanPos + bm.end;
+      if (afterOpenParenPos < text.length && text[afterOpenParenPos] == '{') {
+        final braceEnd = _findBalancedBraceEnd(text, afterOpenParenPos);
+        if (braceEnd > afterOpenParenPos) {
+          final tailSlice = text.substring(braceEnd);
+          final closeMatch = RegExp(r'^\s*\)').firstMatch(tailSlice);
+          if (closeMatch != null) {
+            final matchEnd = braceEnd + closeMatch.end;
+            if (!overlaps(matchStart, matchEnd) &&
+                toolsByName.containsKey(name)) {
+              final rawBrace = text.substring(afterOpenParenPos, braceEnd);
+              final args = _tryDecodeToolObject(rawBrace);
+              if (args != null) {
+                extracted.add(
+                  LLMToolCall(
+                    id: 'call_${name}_${_uuid.v4()}',
+                    name: name,
+                    arguments: args,
+                  ),
+                );
+                spans.add((start: matchStart, end: matchEnd));
+                bracketScanPos = matchEnd;
+                continue;
+              }
+            }
+          }
+        }
+      }
+      bracketScanPos = afterOpenParenPos;
     }
 
     // 3. Markdown fenced code blocks (```json ... ``` or ``` ... ```)

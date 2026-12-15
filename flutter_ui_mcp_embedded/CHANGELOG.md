@@ -1,3 +1,8 @@
+## 1.5.35
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.26`) and `flutter_ui_mcp_core` (`^1.5.32`) with Anthropic `tool_use`/`tool_result` sanitization, bracketed `[tool call] <name>({...})` textual tool-call parsing & early stream termination, and neutral prose transcript formatting in context compression/recall.
+
 ## 1.5.34
 
 * **Full WebAssembly (`wasm-ready`) Support & `pub.dev` Metadata (`pubspec.yaml`)**:

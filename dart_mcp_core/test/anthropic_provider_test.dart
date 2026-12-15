@@ -696,5 +696,237 @@ void main() {
         expect(streamImages, hasLength(2));
       },
     );
+
+    test(
+      'converts orphan ChatRole.tool messages and leading assistant messages cleanly without invalid tool_result blocks',
+      () async {
+        final capturedBodies = <Map<String, dynamic>>[];
+
+        LLMService.httpClientFactory = () => MockClient((request) async {
+          capturedBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'id': 'msg_orphan',
+              'type': 'message',
+              'role': 'assistant',
+              'model': 'claude-haiku-5-5',
+              'content': [
+                {'type': 'text', 'text': 'Handled safely'},
+              ],
+              'stop_reason': 'end_turn',
+              'usage': {'input_tokens': 10, 'output_tokens': 3},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
+
+        await LLMService.generate(
+          config: const LlmConfig(
+            provider: LlmProvider.claude,
+            model: 'claude-haiku-5-5',
+            apiKey: 'sk-ant-test',
+          ),
+          messages: [
+            ChatMessage.user('Initial prompt'),
+            ChatMessage(
+              id: 'orphan_1',
+              content: 'orphan file output',
+              role: ChatRole.tool,
+              type: MessageType.toolResponse,
+              toolName: 'fs_read_file',
+              timestamp: DateTime.now(),
+            ),
+            ChatMessage.user('Continue'),
+          ],
+          tools: const [],
+        );
+
+        final msgs1 = capturedBodies[0]['messages'] as List;
+        expect(msgs1, hasLength(1));
+        expect((msgs1[0] as Map)['role'], equals('user'));
+        final content1 = (msgs1[0] as Map)['content'] as List;
+        expect(
+          content1.any((b) => (b as Map)['type'] == 'tool_result'),
+          isFalse,
+        );
+        expect(
+          content1.any(
+            (b) =>
+                (b as Map)['type'] == 'text' &&
+                (b['text'] as String).contains(
+                  '[Tool result (fs_read_file): orphan file output]',
+                ),
+          ),
+          isTrue,
+        );
+
+        // Trimmed history starting with assistant(toolCall) + tool + user
+        await LLMService.generate(
+          config: const LlmConfig(
+            provider: LlmProvider.claude,
+            model: 'claude-haiku-5-5',
+            apiKey: 'sk-ant-test',
+          ),
+          messages: [
+            ChatMessage(
+              id: 'lead_call_1',
+              content: '',
+              role: ChatRole.assistant,
+              type: MessageType.toolCall,
+              toolName: 'fs_list_dir',
+              toolArguments: const {'path': '.'},
+              timestamp: DateTime.now(),
+            ),
+            ChatMessage(
+              id: 'lead_call_1',
+              content: 'main.dart',
+              role: ChatRole.tool,
+              type: MessageType.toolResponse,
+              toolName: 'fs_list_dir',
+              timestamp: DateTime.now(),
+            ),
+            ChatMessage.user('Summarize main.dart'),
+          ],
+          tools: const [],
+        );
+
+        final msgs2 = capturedBodies[1]['messages'] as List;
+        expect((msgs2.first as Map)['role'], equals('user'));
+        final firstContent = (msgs2.first as Map)['content'] as List;
+        expect(
+          firstContent.any((b) => (b as Map)['type'] == 'tool_result'),
+          isFalse,
+        );
+        expect(
+          firstContent.any(
+            (b) =>
+                (b as Map)['type'] == 'text' &&
+                (b['text'] as String).contains('main.dart'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'injects synthetic tool_result for interrupted assistant tool_use followed by user message while preserving valid pairs',
+      () async {
+        final capturedBodies = <Map<String, dynamic>>[];
+
+        LLMService.httpClientFactory = () => MockClient((request) async {
+          capturedBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'id': 'msg_pair',
+              'type': 'message',
+              'role': 'assistant',
+              'model': 'claude-haiku-5-5',
+              'content': [
+                {'type': 'text', 'text': 'OK'},
+              ],
+              'stop_reason': 'end_turn',
+              'usage': {'input_tokens': 10, 'output_tokens': 2},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
+
+        // 1. Interrupted assistant(toolCall) followed directly by user prompt
+        await LLMService.generate(
+          config: const LlmConfig(
+            provider: LlmProvider.claude,
+            model: 'claude-haiku-5-5',
+            apiKey: 'sk-ant-test',
+          ),
+          messages: [
+            ChatMessage.user('Inspect file'),
+            ChatMessage(
+              id: 'toolu_abort_1',
+              content: '',
+              role: ChatRole.assistant,
+              type: MessageType.toolCall,
+              toolName: 'fs_read_file',
+              toolArguments: const {'path': 'a.dart'},
+              timestamp: DateTime.now(),
+            ),
+            ChatMessage.user('Never mind, do something else'),
+          ],
+          tools: const [],
+        );
+
+        final interruptedMsgs = capturedBodies[0]['messages'] as List;
+        expect(interruptedMsgs, hasLength(3));
+        expect((interruptedMsgs[1] as Map)['role'], equals('assistant'));
+        expect((interruptedMsgs[2] as Map)['role'], equals('user'));
+        final userFollowUpBlocks =
+            (interruptedMsgs[2] as Map)['content'] as List;
+        final syntheticResult = userFollowUpBlocks.first as Map;
+        expect(syntheticResult['type'], equals('tool_result'));
+        expect(syntheticResult['tool_use_id'], equals('toolu_abort_1'));
+        expect(
+          syntheticResult.toString(),
+          contains('Tool call interrupted before completion.'),
+        );
+        expect((userFollowUpBlocks[1] as Map)['type'], equals('text'));
+        expect(
+          (userFollowUpBlocks[1] as Map)['text'],
+          equals('Never mind, do something else'),
+        );
+
+        // 2. Normal user -> assistant(toolCall) -> tool -> assistant -> user turn
+        await LLMService.generate(
+          config: const LlmConfig(
+            provider: LlmProvider.claude,
+            model: 'claude-haiku-5-5',
+            apiKey: 'sk-ant-test',
+          ),
+          messages: [
+            ChatMessage.user('Read README.md'),
+            ChatMessage(
+              id: 'toolu_ok_1',
+              content: '',
+              role: ChatRole.assistant,
+              type: MessageType.toolCall,
+              toolName: 'fs_read_file',
+              toolArguments: const {'path': 'README.md'},
+              timestamp: DateTime.now(),
+            ),
+            ChatMessage(
+              id: 'toolu_ok_1',
+              content: '# Hello World',
+              role: ChatRole.tool,
+              type: MessageType.toolResponse,
+              toolName: 'fs_read_file',
+              timestamp: DateTime.now(),
+            ),
+            ChatMessage.assistant('I read README.md.'),
+            ChatMessage.user('Great, summarize it.'),
+          ],
+          tools: const [],
+        );
+
+        final validMsgs = capturedBodies[1]['messages'] as List;
+        expect(validMsgs, hasLength(5));
+        expect((validMsgs[0] as Map)['role'], equals('user'));
+        expect((validMsgs[1] as Map)['role'], equals('assistant'));
+        expect(
+          ((validMsgs[1] as Map)['content'] as List).first['type'],
+          equals('tool_use'),
+        );
+        expect(
+          ((validMsgs[1] as Map)['content'] as List).first['id'],
+          equals('toolu_ok_1'),
+        );
+        expect((validMsgs[2] as Map)['role'], equals('user'));
+        final validResultBlock =
+            ((validMsgs[2] as Map)['content'] as List).first as Map;
+        expect(validResultBlock['type'], equals('tool_result'));
+        expect(validResultBlock['tool_use_id'], equals('toolu_ok_1'));
+        expect((validMsgs[3] as Map)['role'], equals('assistant'));
+        expect((validMsgs[4] as Map)['role'], equals('user'));
+      },
+    );
   });
 }

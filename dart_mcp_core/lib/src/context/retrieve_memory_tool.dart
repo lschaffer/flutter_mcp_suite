@@ -132,14 +132,14 @@ class RetrieveMemoryTool extends McpLocalTool {
 
         if (m.toolName != null) {
           final argsStr = _truncateField('${m.toolArguments ?? {}}', 400);
-          buffer.writeln('[Tool Called: ${m.toolName}($argsStr)]');
+          buffer.writeln('Executed tool ${m.toolName} with arguments: $argsStr');
         }
         if (m.toolResult != null) {
           final toolText = _truncateField(
             m.toolResult!.text,
             maxToolResultChars,
           );
-          buffer.writeln('[Tool Result]: $toolText');
+          buffer.writeln('Tool output: $toolText');
         }
       }
       buffer.writeln();

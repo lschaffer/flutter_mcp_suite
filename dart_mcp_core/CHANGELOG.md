@@ -1,3 +1,14 @@
+## 1.5.26
+
+- **Anthropic `tool_use` / `tool_result` Turn Sanitization (`llm_service.dart`)**:
+  - Tracked `tool_use` IDs strictly from the immediately preceding `assistant` turn in `_buildAnthropicMessages` and converted any orphan `ChatRole.tool` messages to `[Tool result (<name>): ...]` text blocks instead of emitting unmatched `tool_result` blocks that trigger HTTP 400.
+  - Added post-pass sanitization to ensure the conversation always begins with a `user` turn, strip/convert any invalid or duplicate `ToolResultInputBlock`, and inject synthetic interrupted `tool_result` blocks when an `assistant` `tool_use` turn lacks a following `tool_result`.
+- **Bracketed `[tool call] <name>({...})` Recognition & Imitation Drift Prevention (`llm_service.dart`, `context_compressor.dart`, `retrieve_memory_tool.dart`)**:
+  - Added balanced-brace parser in `LLMService.extractTextualToolCalls` for `[tool call] <name>({...})` textual tool calls (handling multiline nested JSON and escaped quotes while validating against registered `tools`).
+  - Extended `_hasCompletedToolCallDelimiter` in `_streamOpenAIWithClient` to terminate streaming immediately once a closing `})` completes a `[tool call]` invocation.
+  - Updated `ContextCompressor` and `RetrieveMemoryTool` transcript formatting to use neutral prose (`Executed tool <name>`, `Tool output: ...`) so models do not imitate bracketed tool-call syntax after context compression.
+- **Unit Tests**: Expanded `test/anthropic_provider_test.dart`, `test/llama_cpp_tool_calling_test.dart`, and `test/context_compressor_test.dart`.
+
 ## 1.5.25
 
 - **WASM Compatibility & `pub.dev` Discoverability Metadata (`execution_limits.dart`, `local_mcp_client.dart`, `pubspec.yaml`)**:

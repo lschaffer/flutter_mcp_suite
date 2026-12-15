@@ -480,15 +480,46 @@ In `_buildAnthropicMessages` (lines 1548–1562):
 - Even when `currentToolUseIds` is empty (e.g. an orphan `ChatRole.tool` message at `messages.0` or after a `user` message), the method still emits `anthropic.InputContentBlock.toolResultText(toolUseId: toolUseId, text: msg.content)`.
 - Similarly, if a session was cancelled mid-turn, an `assistant` message may contain `tool_use` blocks with no corresponding `tool_result` blocks in the next `user` message, which Anthropic also rejects with HTTP 400.
 
-### Required Fixes (`dart_mcp_core 1.5.25`)
-- [ ] **Convert orphan `ChatRole.tool` messages to plain text in `_buildAnthropicMessages`:**
+### Required Fixes (`dart_mcp_core 1.5.26`)
+- [x] **Convert orphan `ChatRole.tool` messages to plain text in `_buildAnthropicMessages`:**
   - Track the `Set<String>` / `List<String>` of `tool_use` IDs strictly from the **immediately preceding `assistant` message** (reset whenever a `user` message is finalized or a new `assistant` turn starts).
   - Only emit `anthropic.InputContentBlock.toolResultText(toolUseId: resolvedId, text: msg.content)` if `grouped.isNotEmpty && grouped.last.key == anthropic.MessageRole.assistant` (or merging into a `user` message directly following that `assistant` message) AND `resolvedId` matches an unused `tool_use` ID from that immediately preceding `assistant` message.
   - For any orphan `ChatRole.tool` message (no matching `tool_use` in the immediately preceding `assistant` message), convert it to a plain text block: `anthropic.InputContentBlock.text('[Tool result (${msg.toolName ?? 'tool'}): ${msg.content}]')` — matching the orphan-tool fallback in `sanitizeOpenAiCompatibleMessages`.
-- [ ] **Handle unmatched `tool_use` blocks & leading `assistant` turns:**
+- [x] **Handle unmatched `tool_use` blocks & leading `assistant` turns:**
   - After building `grouped`, verify that every `tool_use` block in an `assistant` message has a matching `tool_result` block in the immediately following `user` message; if not (e.g. cancelled turn or last message before a fresh user prompt), either append a synthetic `tool_result` (`'Tool call interrupted before completion.'`) or convert the unmatched `tool_use` block to a plain text summary so Anthropic never returns HTTP 400.
   - Ensure `grouped.first` is always `anthropic.MessageRole.user` (drop or convert leading `assistant` messages if a trimmed session starts with `assistant`).
-- [ ] **Unit Tests (`dart_mcp_core/test/anthropic_provider_test.dart`):**
+- [x] **Unit Tests (`dart_mcp_core/test/anthropic_provider_test.dart`):**
   - Verify a history starting with `[ChatRole.user, ChatRole.tool(id: 'orphan_1'), ChatRole.user]` produces zero `tool_result` blocks in `messages[0]` and converts the orphan tool message to text.
   - Verify a history with an interrupted `assistant(toolCall)` followed immediately by `ChatRole.user` (without a `ChatRole.tool` response) does not leave an unmatched `tool_use` block.
   - Verify normal `user -> assistant(toolCall) -> tool(matching id) -> assistant` turns still emit proper `tool_use` / `tool_result` pairs.
+
+
+---
+
+## 21. `dart_mcp_core` — Recognize `[tool call] <name>({...})` Textual Tool Calls & Prevent Imitation Drift After Compression
+
+**File:** `dart_mcp_core/lib/src/llm/llm_service.dart` (`extractTextualToolCalls`, `_streamOpenAIWithClient`, `sanitizeOpenAiCompatibleMessages`) & `dart_mcp_core/lib/src/context/context_compressor.dart`
+
+### Root Cause Observed
+In long multi-turn sessions (especially after context compression or model switching on DeepSeek-V4.1-Flash / GLM-5.3) and frequently on smaller local `llama.cpp` models (Qwen2.5-Coder, Qwen3-Coder, Gemma4), the LLM outputs plain text mimicking a transcript tool call instead of emitting a native `tool_calls` delta:
+```text
+[tool call] fs_read_file({"path":"tasks.md"})
+```
+or:
+```text
+[tool call] fs_replace_text({"file":"CHANGELOG.md","oldText":"...","newText":"..."})
+```
+Currently `LLMService.extractTextualToolCalls` recognizes fenced ```` ```json ````, `<tool_call>` / `<tools>`, OmniCoder XML, Gemma4 `<|tool_call>`, and bare JSON objects, **but does not recognize the `[tool call] <tool_name>({...})` format** — so the turn ends with literal `[tool call] ...` printed to the user and no tool is executed until the user manually prompts `"call the tool"`.
+
+### Required Fixes (`dart_mcp_core 1.5.26`)
+- [x] **Parse `[tool call] <name>({...})` in `LLMService.extractTextualToolCalls(text, tools)`:**
+  - Add a bracketed-call parser matching `\[tool[\s_-]?call\]\s*([a-zA-Z0-9_.:-]+)\s*\(\s*(\{[\s\S]*?\})\s*\)` (using balanced brace scanning so nested JSON objects and escaped quotes inside `newText` / `content` parse reliably, not naive non-greedy regex!).
+  - Validate the extracted `<name>` strictly against registered `tools` names (same safety check as other fallback patterns), parse the JSON argument object via `_decodeToolArguments`, emit an `LLMToolCall`, and strip the matched `[tool call] ...` span from `cleanedText`.
+- [x] **Early stream stop in `_streamOpenAIWithClient`:**
+  - Trigger the mid-stream `extractTextualToolCalls` check when `toolCallAccumulators.isEmpty && tools.isNotEmpty` and the latest chunk contains `})` (closing a `[tool call] name({...})` block) so local `llama.cpp` models stop immediately instead of rambling after writing the call.
+- [x] **Prevent history imitation drift (`context_compressor.dart` & `sanitizeOpenAiCompatibleMessages`):**
+  - Check where `[tool call]` strings are serialized into compressed summaries or orphan-tool fallback text, and avoid formatting past tool calls as executable `[tool call] name({...})` syntax (use neutral prose like `Executed tool <name>` instead) so smaller models and post-compression turns don't imitate it as a valid calling syntax.
+- [x] **Unit Tests (`dart_mcp_core/test/llama_cpp_tool_calling_test.dart`):**
+  - Verify `extractTextualToolCalls` extracts `[tool call] fs_read_file({"path":"tasks.md"})` and multiline nested JSON `[tool call] fs_replace_text({"file":"CHANGELOG.md","oldText":"---\n## [0.2.8]","newText":"..."})`.
+  - Verify unregistered tool names in `[tool call] fake_tool({})` are ignored.
+  - Verify `_streamOpenAIWithClient` terminates early once a complete `[tool call] fs_read_file({"path":"tasks.md"})` block closes mid-stream.

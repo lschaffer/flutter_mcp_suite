@@ -521,4 +521,158 @@ And a bare example: {"name": "another_fake_tool", "arguments": {"x": 1}}.
       },
     );
   });
+
+  group('Todo #21: Bracketed [tool call] name({...}) Parsing & Early Stream Stop', () {
+    const fsReplaceTool = MCPTool(
+      name: 'fs_replace_text',
+      description: 'Replace text in a file.',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'file': {'type': 'string'},
+          'oldText': {'type': 'string'},
+          'newText': {'type': 'string'},
+        },
+        'required': ['file', 'oldText', 'newText'],
+      },
+    );
+
+    String sseDeltaChunk(String content) =>
+        'data: ${jsonEncode({
+          'id': 'chatcmpl-bracket',
+          'object': 'chat.completion.chunk',
+          'created': 1700000020,
+          'model': 'qwen3-coder',
+          'choices': [
+            {
+              'index': 0,
+              'delta': {'content': content},
+              'finish_reason': null,
+            },
+          ],
+        })}\n\n';
+
+    test(
+      'extractTextualToolCalls extracts [tool call] fs_read_file({"path":"tasks.md"}) and strips it from cleanedText',
+      () {
+        const content =
+            'Let me inspect the task list.\n[tool call] fs_read_file({"path":"tasks.md"})';
+        final res = LLMService.extractTextualToolCalls(content, sampleTools);
+        expect(res.toolCalls, hasLength(1));
+        expect(res.toolCalls.first.name, equals('fs_read_file'));
+        expect(res.toolCalls.first.arguments, equals({'path': 'tasks.md'}));
+        expect(res.cleanedText, equals('Let me inspect the task list.'));
+      },
+    );
+
+    test(
+      'extractTextualToolCalls parses multiline nested JSON arguments inside [tool call] fs_replace_text({...})',
+      () {
+        const content = '''
+Updating changelog now:
+[tool call] fs_replace_text({
+  "file": "CHANGELOG.md",
+  "oldText": "---\\n## [0.2.8]",
+  "newText": "---\\n## [0.2.9]\\n- Fix {\\"nested\\": true}"
+})
+''';
+        final res = LLMService.extractTextualToolCalls(
+          content,
+          [...sampleTools, fsReplaceTool],
+        );
+        expect(res.toolCalls, hasLength(1));
+        expect(res.toolCalls.first.name, equals('fs_replace_text'));
+        expect(res.toolCalls.first.arguments['file'], equals('CHANGELOG.md'));
+        expect(
+          res.toolCalls.first.arguments['oldText'],
+          equals('---\n## [0.2.8]'),
+        );
+        expect(
+          res.toolCalls.first.arguments['newText'],
+          equals('---\n## [0.2.9]\n- Fix {"nested": true}'),
+        );
+        expect(res.cleanedText, equals('Updating changelog now:'));
+      },
+    );
+
+    test(
+      'extractTextualToolCalls ignores unregistered tool names in [tool call] fake_tool({})',
+      () {
+        const content = '[tool call] fake_tool({"foo":"bar"})';
+        final res = LLMService.extractTextualToolCalls(content, sampleTools);
+        expect(res.toolCalls, isEmpty);
+        expect(res.cleanedText, equals(content));
+      },
+    );
+
+    test(
+      '_streamOpenAIWithClient terminates early when [tool call] fs_read_file({...}) closes mid-stream',
+      () async {
+        bool streamCancelled = false;
+        bool trailingRambleRequested = false;
+        late StreamController<List<int>> controller;
+
+        LLMService.httpClientFactory = () => _FakeStreamHttpClient((req) async {
+          controller = StreamController<List<int>>(
+            onCancel: () {
+              streamCancelled = true;
+            },
+          );
+
+          scheduleMicrotask(() {
+            controller.add(
+              utf8.encode(sseDeltaChunk('Checking tasks:\n[tool call] fs_read_file(')),
+            );
+            controller.add(
+              utf8.encode(sseDeltaChunk('{"path":"tasks.md"}')),
+            );
+            controller.add(
+              utf8.encode(sseDeltaChunk(')')),
+            );
+            Future<void>.delayed(const Duration(milliseconds: 15), () {
+              if (!controller.isClosed && !streamCancelled) {
+                trailingRambleRequested = true;
+                controller.add(
+                  utf8.encode(sseDeltaChunk('\nWait let me also explain...')),
+                );
+              }
+            });
+          });
+
+          return http.StreamedResponse(
+            controller.stream,
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          );
+        });
+
+        const config = LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          model: 'qwen3-coder',
+          baseUrl: 'http://localhost:8085/v1',
+          apiKey: '',
+          useStreaming: true,
+          timeoutSeconds: 10,
+        );
+
+        final chunks = await LLMService.generateStream(
+          config: config,
+          messages: [ChatMessage.user('Check tasks.md')],
+          tools: sampleTools,
+        ).toList().timeout(const Duration(seconds: 3));
+
+        expect(streamCancelled, isTrue);
+        expect(trailingRambleRequested, isFalse);
+
+        final finalResp = chunks.lastWhere((c) => c.isDone).finalResponse!;
+        expect(finalResp.toolCalls, hasLength(1));
+        expect(finalResp.toolCalls.first.name, equals('fs_read_file'));
+        expect(
+          finalResp.toolCalls.first.arguments,
+          equals({'path': 'tasks.md'}),
+        );
+        expect(finalResp.text, equals('Checking tasks:'));
+      },
+    );
+  });
 }

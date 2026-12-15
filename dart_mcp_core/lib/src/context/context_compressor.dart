@@ -532,14 +532,14 @@ class ContextCompressor {
           : msg.content;
       buffer.writeln('[$roleStr]: $msgContent');
       if (msg.toolName != null) {
-        buffer.writeln('[TOOL CALLED: ${msg.toolName}]');
+        buffer.writeln('Executed tool ${msg.toolName}.');
       }
       if (msg.toolResult != null) {
         final t = msg.toolResult!.text;
         final snippet = t.length > 400
             ? '${t.substring(0, 400)}...[truncated]'
             : t;
-        buffer.writeln('[TOOL RESULT]: $snippet');
+        buffer.writeln('Tool output: $snippet');
       }
     }
 

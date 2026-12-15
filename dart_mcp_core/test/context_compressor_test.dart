@@ -466,5 +466,48 @@ void main() {
       expect(defaultStore.entries.first.archiveId, equals('def_5'));
       expect(defaultStore.entries.last.archiveId, equals('def_14'));
     });
+
+    test('RetrieveMemoryTool formats archived tool calls as neutral prose without bracketed [tool call] syntax', () async {
+      final store = EpisodicMemoryStore();
+      store.addEntry(
+        EpisodicMemoryEntry(
+          archiveId: 'mem_prose_1',
+          startTurnIndex: 0,
+          endTurnIndex: 2,
+          timestamp: DateTime.now(),
+          summary: 'Read tasks.md earlier.',
+          rawMessages: [
+            ChatMessage(
+              id: 'call_1',
+              content: '',
+              role: ChatRole.assistant,
+              type: MessageType.toolCall,
+              toolName: 'fs_read_file',
+              toolArguments: const {'path': 'tasks.md'},
+              timestamp: DateTime.now(),
+            ),
+            ChatMessage(
+              id: 'res_1',
+              content: '- Task 1',
+              role: ChatRole.tool,
+              type: MessageType.toolResponse,
+              toolName: 'fs_read_file',
+              toolResult: MCPToolResult.text('- Task 1'),
+              timestamp: DateTime.now(),
+            ),
+          ],
+        ),
+      );
+
+      final tool = RetrieveMemoryTool(memoryStore: store);
+      final res = await tool.execute({'archiveId': 'mem_prose_1'});
+      expect(
+        res.text,
+        contains('Executed tool fs_read_file with arguments: {path: tasks.md}'),
+      );
+      expect(res.text, contains('Tool output: - Task 1'));
+      expect(res.text.toLowerCase(), isNot(contains('[tool called:')));
+      expect(res.text.toLowerCase(), isNot(contains('[tool call]')));
+    });
   });
 }
