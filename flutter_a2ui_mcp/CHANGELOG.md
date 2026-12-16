@@ -1,3 +1,8 @@
+## 1.2.17
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.27`) and `flutter_ui_mcp_core` (`^1.5.33`) with `LLMResponse.finishReason` / `hadReasoning` tracking, stream `finish_reason: "length"` fallback elimination, `McpAgentEngine` truncated-reasoning warning & retry recovery, and OpenAI-compatible `enable_thinking: false` control.
+
 ## 1.2.16
 
 - **Synchronized Suite Upgrade**:

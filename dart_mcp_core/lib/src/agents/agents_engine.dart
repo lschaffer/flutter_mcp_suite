@@ -1307,6 +1307,8 @@ class McpAgentEngine {
         int toolIterationCount = 0;
         bool forceNoToolCalls = false;
         String? forcedNoToolHint;
+        bool retriedLengthTruncation = false;
+        String? transientLengthNudge;
         final executedSignatures = <String>{};
         final executedIds = <String>{};
         final loopGuard = ToolLoopGuard();
@@ -1414,6 +1416,17 @@ class McpAgentEngine {
             );
             forceNoToolCalls = false;
             forcedNoToolHint = null;
+          }
+          if (transientLengthNudge != null) {
+            requestMsgs.add(
+              ChatMessage(
+                id: _uuid.v4(),
+                content: transientLengthNudge,
+                role: ChatRole.user,
+                timestamp: DateTime.now(),
+              ),
+            );
+            transientLengthNudge = null;
           }
 
           // Before model call hook execution
@@ -1549,6 +1562,49 @@ class McpAgentEngine {
           }
 
           if (response.toolCalls.isEmpty) {
+            final isLengthTruncated =
+                response.finishReason == 'length' ||
+                response.finishReason == 'max_tokens';
+            if (response.text.trim().isEmpty && isLengthTruncated) {
+              final warningMsg =
+                  '⚠️ Response truncated (finish_reason=${response.finishReason}): model exhausted max_tokens${response.hadReasoning ? ' during internal reasoning' : ''} before emitting a reply or tool call. Increase max_tokens or lower reasoning_effort.';
+              _log(warningMsg);
+              emit(AgentLogEvent(warningMsg));
+              onLog?.call(warningMsg);
+
+              if (!retriedLengthTruncation) {
+                retriedLengthTruncation = true;
+                transientLengthNudge =
+                    'Your previous response hit the output token limit before producing a reply or tool call. Keep internal reasoning very brief and immediately output your next tool call or final answer now.';
+                continueLoop = true;
+                continue;
+              }
+
+              final textMsg = ChatMessage(
+                id: _uuid.v4(),
+                content: warningMsg,
+                role: ChatRole.assistant,
+                timestamp: DateTime.now(),
+              );
+              messages.add(textMsg);
+              stepNewMsgs.add(textMsg);
+
+              final promptForEvent = prompt.isNotEmpty
+                  ? prompt
+                  : '[tool result]';
+              emit(
+                AgentAssistantResultEvent(
+                  prompt: promptForEvent,
+                  response: warningMsg,
+                ),
+              );
+              onAssistantResult?.call(promptForEvent, warningMsg);
+
+              lastResponse = warningMsg;
+              continueLoop = false;
+              continue;
+            }
+
             final replyText = response.text.trim().isNotEmpty
                 ? response.text
                 : (toolIterationCount > 0

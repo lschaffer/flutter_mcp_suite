@@ -1,3 +1,8 @@
+## 1.5.33
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.27`) with `LLMResponse.finishReason` / `hadReasoning` tracking, stream `finish_reason: "length"` fallback elimination, `McpAgentEngine` truncated-reasoning warning & single auto-retry, and OpenAI-compatible `chat_template_kwargs.enable_thinking = false` support when `reasoningEffort == 'none'`.
+
 ## 1.5.32
 
 * **Synchronized Suite Upgrade**:

@@ -198,6 +198,90 @@ void main() {
 
       expect(capturedBody, isNotNull);
       expect(capturedBody!.containsKey('reasoning_effort'), isFalse);
+      expect(capturedBody!.containsKey('chat_template_kwargs'), isFalse);
     });
+
+    test(
+      'injects chat_template_kwargs.enable_thinking=false only on openaiCompatible when reasoningEffort is none',
+      () async {
+        final capturedBodies = <Map<String, dynamic>>[];
+        LLMService.httpClientFactory = () => MockClient((request) async {
+          capturedBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'id': 'chatcmpl-think-off',
+              'object': 'chat.completion',
+              'created': 1700000001,
+              'model': 'zai-org/GLM-5.3',
+              'choices': [
+                {
+                  'index': 0,
+                  'message': {'role': 'assistant', 'content': 'ok'},
+                  'finish_reason': 'stop',
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
+
+        final userMsg = ChatMessage(
+          id: 'u_think',
+          role: ChatRole.user,
+          content: 'Hi',
+          timestamp: DateTime(2026, 1, 1),
+        );
+
+        // 1. openaiCompatible + reasoningEffort: 'none' -> injects enable_thinking: false
+        await LLMService.generate(
+          config: const LlmConfig(
+            provider: LlmProvider.openaiCompatible,
+            model: 'zai-org/GLM-5.3',
+            apiKey: 'sk-test',
+            baseUrl: 'https://api.example.com/v1',
+            reasoningEffort: 'none',
+          ),
+          messages: [userMsg],
+          tools: const [],
+        );
+
+        // 2. openaiCompatible + reasoningEffort: 'high' -> does NOT inject chat_template_kwargs
+        await LLMService.generate(
+          config: const LlmConfig(
+            provider: LlmProvider.openaiCompatible,
+            model: 'zai-org/GLM-5.3',
+            apiKey: 'sk-test',
+            baseUrl: 'https://api.example.com/v1',
+            reasoningEffort: 'high',
+          ),
+          messages: [userMsg],
+          tools: const [],
+        );
+
+        // 3. official openai + reasoningEffort: 'none' -> does NOT inject chat_template_kwargs
+        await LLMService.generate(
+          config: const LlmConfig(
+            provider: LlmProvider.openai,
+            model: 'gpt-5',
+            apiKey: 'sk-test',
+            reasoningEffort: 'none',
+          ),
+          messages: [userMsg],
+          tools: const [],
+        );
+
+        expect(capturedBodies, hasLength(3));
+        expect(
+          capturedBodies[0]['chat_template_kwargs'],
+          equals({'enable_thinking': false}),
+        );
+        expect(capturedBodies[0]['reasoning_effort'], equals('none'));
+        expect(capturedBodies[1].containsKey('chat_template_kwargs'), isFalse);
+        expect(capturedBodies[1]['reasoning_effort'], equals('high'));
+        expect(capturedBodies[2].containsKey('chat_template_kwargs'), isFalse);
+        expect(capturedBodies[2]['reasoning_effort'], equals('none'));
+      },
+    );
   });
 }

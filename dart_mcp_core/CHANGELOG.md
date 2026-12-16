@@ -1,3 +1,13 @@
+## 1.5.27
+
+- **Length Truncation & Reasoning Exhaustion Handling (`llm_response.dart`, `llm_service.dart`, `agents_engine.dart`)**:
+  - Added normalized `finishReason` (`String?`) and `hadReasoning` (`bool`) metadata fields to `LLMResponse`, populated across OpenAI/OpenAI-compatible, Anthropic, Gemini, and Ollama adapters.
+  - Prevented redundant non-streaming fallback calls in `LLMService._streamOpenAIWithClient` when a stream completes cleanly with `finish_reason: "length"` or `"max_tokens"` after emitting reasoning-only deltas, returning usage, `finishReason`, and `hadReasoning` immediately.
+  - Updated `McpAgentEngine` to detect truncated empty reasoning turns (`finishReason` `'length'` / `'max_tokens'`), emit an actionable `AgentLogEvent` warning, perform one automatic transient nudge retry per step, and surface a clear truncation warning if the retry is also truncated.
+- **OpenAI-Compatible `enable_thinking: false` Control (`llm_service.dart`)**:
+  - Injected `chat_template_kwargs: {'enable_thinking': false}` on `LlmProvider.openaiCompatible` requests when `reasoningEffort` is set to `'none'` (partitioned cleanly in client cache keys).
+- **Unit Tests**: Expanded `test/stream_resilience_test.dart` and `test/reasoning_effort_test.dart`.
+
 ## 1.5.26
 
 - **Anthropic `tool_use` / `tool_result` Turn Sanitization (`llm_service.dart`)**:

@@ -1,9 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 
+class _FakeStreamHttpClient extends http.BaseClient {
+  final Future<http.StreamedResponse> Function(http.BaseRequest request)
+  handler;
+
+  _FakeStreamHttpClient(this.handler);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      handler(request);
+}
+
 void main() {
   tearDown(() {
+    LLMService.httpClientFactory = null;
     LLMService.embeddedHandler = null;
     LLMService.embeddedStreamHandler = null;
     LLMService.clearCache();
@@ -365,6 +379,206 @@ void main() {
             (e) => e.message.contains('retrying (attempt 2/3)'),
           ),
           isTrue,
+        );
+      },
+    );
+  });
+
+  group('Todo #22: Length Truncation & Reasoning Exhaustion Handling', () {
+    test(
+      'reasoning-only stream with finish_reason="length" skips redundant non-streaming fallback and reports finishReason + hadReasoning',
+      () async {
+        int httpRequestCount = 0;
+
+        LLMService.httpClientFactory = () => _FakeStreamHttpClient((req) async {
+          httpRequestCount++;
+          final sse = [
+            'data: ${jsonEncode({
+              'id': 'chatcmpl-len-1',
+              'object': 'chat.completion.chunk',
+              'created': 1700000100,
+              'model': 'zai-org/GLM-5.3',
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {
+                    'role': 'assistant',
+                    'reasoning_content': 'Step 1: analyzing schema...',
+                  },
+                  'finish_reason': null,
+                },
+              ],
+            })}\n\n',
+            'data: ${jsonEncode({
+              'id': 'chatcmpl-len-1',
+              'object': 'chat.completion.chunk',
+              'created': 1700000100,
+              'model': 'zai-org/GLM-5.3',
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {
+                    'reasoning_content': ' still thinking through edge cases...',
+                  },
+                  'finish_reason': 'length',
+                },
+              ],
+              'usage': {
+                'prompt_tokens': 120,
+                'completion_tokens': 8192,
+                'total_tokens': 8312,
+              },
+            })}\n\n',
+            'data: [DONE]\n\n',
+          ].join();
+
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(sse)),
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          );
+        });
+
+        final chunks = await LLMService.generateStream(
+          config: const LlmConfig(
+            provider: LlmProvider.openaiCompatible,
+            model: 'zai-org/GLM-5.3',
+            baseUrl: 'https://api.example.com/v1',
+            apiKey: 'sk-test',
+            useStreaming: true,
+          ),
+          messages: [ChatMessage.user('Analyze repository')],
+          tools: const [],
+        ).toList();
+
+        expect(httpRequestCount, equals(1));
+        final doneChunk = chunks.lastWhere((c) => c.isDone);
+        final resp = doneChunk.finalResponse!;
+        expect(resp.text, isEmpty);
+        expect(resp.toolCalls, isEmpty);
+        expect(resp.finishReason, equals('length'));
+        expect(resp.hadReasoning, isTrue);
+        expect(resp.usage?.completionTokens, equals(8192));
+      },
+    );
+
+    test(
+      'McpAgentEngine logs truncation warning, retries once with transient nudge, and recovers on text reply',
+      () async {
+        int calls = 0;
+        final capturedMessages = <List<ChatMessage>>[];
+
+        LLMService.embeddedHandler = ({
+          required config,
+          required messages,
+          required tools,
+          systemPrompt,
+        }) async {
+          calls++;
+          capturedMessages.add(List<ChatMessage>.from(messages));
+          if (calls == 1) {
+            return const LLMResponse(
+              text: '',
+              finishReason: 'length',
+              hadReasoning: true,
+            );
+          }
+          return const LLMResponse(
+            text: 'Concise final answer after truncation.',
+            finishReason: 'stop',
+            hadReasoning: true,
+          );
+        };
+
+        final engine = McpAgentEngine(llmRetryBaseDelay: Duration.zero);
+        engine.setAgents([
+          Agent(
+            key: 'len_recover_agent',
+            name: 'Length Recover Agent',
+            llmConfig: const LlmConfig(
+              provider: LlmProvider.embedded,
+              model: 'mock-reasoner',
+              apiKey: '',
+              useStreaming: false,
+            ),
+            prompts: [const SubPromptStep(text: 'Summarize architecture')],
+          ),
+        ]);
+
+        final events = await engine.runAsync('len_recover_agent').toList();
+
+        expect(calls, equals(2));
+        expect(
+          capturedMessages[1].last.content,
+          contains('output token limit'),
+        );
+        expect(
+          events.whereType<AgentLogEvent>().any(
+            (e) =>
+                e.message.contains('Response truncated (finish_reason=length)') &&
+                e.message.contains('during internal reasoning'),
+          ),
+          isTrue,
+        );
+        final finalEvent = events.whereType<AgentFinalResultEvent>().single;
+        expect(
+          finalEvent.response,
+          equals('Concise final answer after truncation.'),
+        );
+      },
+    );
+
+    test(
+      'McpAgentEngine surfaces helpful truncation warning instead of generic empty message when retry also truncates',
+      () async {
+        int calls = 0;
+
+        LLMService.embeddedHandler = ({
+          required config,
+          required messages,
+          required tools,
+          systemPrompt,
+        }) async {
+          calls++;
+          return const LLMResponse(
+            text: '',
+            finishReason: 'max_tokens',
+            hadReasoning: true,
+          );
+        };
+
+        final engine = McpAgentEngine(llmRetryBaseDelay: Duration.zero);
+        engine.setAgents([
+          Agent(
+            key: 'len_persist_agent',
+            name: 'Length Persist Agent',
+            llmConfig: const LlmConfig(
+              provider: LlmProvider.embedded,
+              model: 'mock-reasoner',
+              apiKey: '',
+              useStreaming: false,
+            ),
+            prompts: [const SubPromptStep(text: 'Summarize architecture')],
+          ),
+        ]);
+
+        final events = await engine.runAsync('len_persist_agent').toList();
+
+        // Initial attempt + 1 auto-retry = 2 calls max
+        expect(calls, equals(2));
+        final finalEvent = events.whereType<AgentFinalResultEvent>().single;
+        expect(
+          finalEvent.response,
+          contains('Response truncated (finish_reason=max_tokens)'),
+        );
+        expect(finalEvent.response, contains('during internal reasoning'));
+        expect(
+          finalEvent.response,
+          isNot(equals('The model returned an empty response.')),
+        );
+        expect(
+          finalEvent.response,
+          isNot(equals('Completed tool executions.')),
         );
       },
     );

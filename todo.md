@@ -523,3 +523,36 @@ Currently `LLMService.extractTextualToolCalls` recognizes fenced ```` ```json ``
   - Verify `extractTextualToolCalls` extracts `[tool call] fs_read_file({"path":"tasks.md"})` and multiline nested JSON `[tool call] fs_replace_text({"file":"CHANGELOG.md","oldText":"---\n## [0.2.8]","newText":"..."})`.
   - Verify unregistered tool names in `[tool call] fake_tool({})` are ignored.
   - Verify `_streamOpenAIWithClient` terminates early once a complete `[tool call] fs_read_file({"path":"tasks.md"})` block closes mid-stream.
+
+
+---
+
+## 22. `dart_mcp_core` — Handle `finish_reason: "length"` Reasoning Exhaustion, Prevent Redundant Stream Fallback, & OpenAI-Compatible `enable_thinking` Control
+
+**Files:** `dart_mcp_core/lib/src/llm/llm_response.dart`, `dart_mcp_core/lib/src/llm/llm_service.dart`, `dart_mcp_core/lib/src/agents/agents_engine.dart`
+
+### Root Cause Observed
+When using reasoning models such as `zai-org/GLM-5.3` (high reasoning) on OpenAI-compatible providers (e.g. DeepInfra with `max_tokens: 0` falling back to an 8,192-token provider cap, or any tight `max_tokens` limit), the model can spend the entire output token budget inside its hidden `reasoning_content` / `reasoning` field and hit `finish_reason: "length"` before emitting any `content` or `tool_calls`:
+1. **`LLMResponse` lacks `finishReason` and `hadReasoning`**: `LLMService` currently discards the actual `finish_reason` value (only tracking `bool sawFinishReason = true` in `_streamOpenAIWithClient`).
+2. **Wasteful double-call during streaming**: In `_streamOpenAIWithClient` (`llm_service.dart`), when `textBuffer.isEmpty && toolCallAccumulators.isEmpty`, it unconditionally fires a second non-streaming `_generateOpenAIWithClient(...)` call — even when the stream already completed cleanly with `finish_reason: "length"` after emitting reasoning chunks. That doubles latency and burns another full 8,192+ reasoning tokens just to hit the same truncation again.
+3. **Silent agent loop exit**: In `McpAgentEngine` (`agents_engine.dart`), when `response.toolCalls.isEmpty` and `response.text.trim().isEmpty`, it has no visibility into `finish_reason == "length"` — it emits `'Completed tool executions.'` (if `toolIterationCount > 0`) or `'The model returned an empty response.'` and exits (`continueLoop = false`) with no truncation warning and no recovery attempt.
+4. **OpenAI-compatible thinking disable gap**: On OpenAI-compatible gateways (DeepInfra, Hetzner, vLLM, `llama.cpp`) serving GLM-5.3 / Qwen3, setting `reasoning_effort: "none"` forwards `reasoning_effort`, which some gateways ignore unless `chat_template_kwargs: {"enable_thinking": false}` is also supplied.
+
+### Required Fixes (`dart_mcp_core 1.5.27`)
+- [x] **Extend `LLMResponse` (`llm_response.dart`):**
+  - Add optional `final String? finishReason;` (normalized lowercase, e.g. `'stop'`, `'length'`, `'tool_calls'`, `'max_tokens'`) and `final bool hadReasoning;` (default `false`) fields to `LLMResponse`.
+  - Populate `finishReason` and `hadReasoning` in OpenAI/OpenAI-compatible (`_generateOpenAIWithClient` & `_streamOpenAIWithClient`), Anthropic (`stopReason` / `max_tokens` + `ThinkingBlock`), Gemini (`FinishReason.maxTokens` + thought parts), and Ollama (`doneReason` + thinking chunks).
+- [x] **Avoid redundant non-streaming fallback on clean `finish_reason: "length"` (`llm_service.dart`):**
+  - In `_streamOpenAIWithClient`, track `String? lastFinishReason` and `bool sawReasoningContent = false` (set `true` whenever `choice.delta.hasReasoningContent`).
+  - When `textBuffer.isEmpty && toolCallAccumulators.isEmpty`, if `sawFinishReason && (lastFinishReason == 'length' || lastFinishReason == 'max_tokens')` (with no `streamError`), **do not** invoke `_generateOpenAIWithClient` fallback — immediately yield `isDone: true` with `LLMResponse(text: '', toolCalls: const [], usage: ..., finishReason: lastFinishReason, hadReasoning: sawReasoningContent)`.
+- [x] **Handle truncated empty reasoning turns in `McpAgentEngine` (`agents_engine.dart`):**
+  - Detect `response.toolCalls.isEmpty && response.text.trim().isEmpty && (response.finishReason == 'length' || response.finishReason == 'max_tokens')`.
+  - Emit a clear `AgentLogEvent` warning: e.g. `⚠️ Response truncated (finish_reason=${response.finishReason}): model exhausted max_tokens${response.hadReasoning ? ' during internal reasoning' : ''} before emitting a reply or tool call. Increase max_tokens or lower reasoning_effort.`
+  - Auto-retry **at most once** per user turn by injecting a concise transient nudge (e.g. instructing the model to keep internal reasoning brief and immediately output its next tool call or final answer).
+  - If the retry still returns empty + truncated, emit a helpful user-facing truncation warning instead of `'Completed tool executions.'` or `'The model returned an empty response.'`.
+- [x] **OpenAI-compatible `enable_thinking: false` when `reasoning_effort == 'none'` (`llm_service.dart`):**
+  - In the OpenAI-compatible HTTP interceptor (`_OpenAiCompatibleHttpClient.send`), when `config.provider == LlmProvider.openaiCompatible` and `reasoningEffort?.toLowerCase() == 'none'` (explicitly disabling thinking), inject `chat_template_kwargs: {'enable_thinking': false}` if not already present (keeping default/unset untouched so strict providers that reject unknown fields are unaffected).
+- [x] **Unit Tests:**
+  - Verify `_streamOpenAIWithClient` with reasoning-only deltas + `finish_reason: "length"` does **not** trigger a second non-streaming HTTP request and returns `finishReason: 'length', hadReasoning: true`.
+  - Verify `McpAgentEngine` logs the truncation warning, auto-retries once, and recovers when the retry emits a tool call or text (and surfaces a clear truncation message if the retry is also truncated).
+  - Verify `chat_template_kwargs.enable_thinking = false` is injected only on `openaiCompatible` when `reasoningEffort == 'none'`.

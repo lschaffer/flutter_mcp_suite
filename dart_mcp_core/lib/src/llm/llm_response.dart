@@ -58,11 +58,22 @@ class LLMResponse {
   /// Optional token usage reported by provider.
   final LLMUsage? usage;
 
+  /// Normalized lowercase finish/stop reason reported by the provider
+  /// (e.g. `'stop'`, `'length'`, `'tool_calls'`, `'max_tokens'`).
+  final String? finishReason;
+
+  /// Whether the model emitted internal reasoning/thinking content during this
+  /// turn (e.g. `reasoning_content`, Anthropic `ThinkingBlock`, Gemini thought
+  /// parts, or Ollama `thinking`).
+  final bool hadReasoning;
+
   /// Creates a new [LLMResponse] instance.
   const LLMResponse({
     required this.text,
     this.toolCalls = const [],
     this.usage,
+    this.finishReason,
+    this.hadReasoning = false,
   });
 }
 

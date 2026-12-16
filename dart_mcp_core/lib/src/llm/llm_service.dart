@@ -55,10 +55,12 @@ class LLMService {
     http.Client inner, {
     Duration timeout = const Duration(seconds: 180),
     bool isMistral = false,
+    bool disableThinking = false,
   }) => _OpenAiCompatiblePatchClient(
     inner,
     timeout: timeout,
     isMistral: isMistral,
+    disableThinking: disableThinking,
   );
 
   static T _getOrCreateClient<T>({
@@ -441,6 +443,11 @@ class LLMService {
     final raw = config.reasoningEffort?.trim();
     if (raw == null || raw.isEmpty) return null;
     return raw;
+  }
+
+  static String? _normalizeFinishReason(String? raw) {
+    final trimmed = raw?.trim().toLowerCase();
+    return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
   }
 
   static openai.ReasoningEffort? _parseOpenAiReasoningEffort(String? raw) {
@@ -1010,8 +1017,18 @@ class LLMService {
             totalTokens: rawUsage.totalTokens,
           )
         : null;
+    final finishReason = _normalizeFinishReason(
+      choice.finishReasonValue ?? choice.finishReason?.value,
+    );
+    final hadReasoning = choice.message.hasReasoningContent;
 
-    return LLMResponse(text: finalAnswer, toolCalls: toolCalls, usage: usage);
+    return LLMResponse(
+      text: finalAnswer,
+      toolCalls: toolCalls,
+      usage: usage,
+      finishReason: finishReason,
+      hadReasoning: hadReasoning,
+    );
   }
 
   static Future<LLMResponse> _generateOpenAI(
@@ -1027,8 +1044,11 @@ class LLMService {
             ? config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '')
             : 'https://api.openai.com/v1');
     final customEffort = _customOpenAiReasoningEffort(config);
+    final disableThinking =
+        config.provider == LlmProvider.openaiCompatible &&
+        _normalizedReasoningEffort(config)?.toLowerCase() == 'none';
     final cacheKey =
-        'openai_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        '${config.provider.name}_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_dt=$disableThinking';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -1045,6 +1065,7 @@ class LLMService {
           _createHttpClient(),
           timeout: config.timeout,
           customReasoningEffort: customEffort,
+          disableThinking: disableThinking,
         ),
       ),
     );
@@ -1110,8 +1131,11 @@ class LLMService {
             ? config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '')
             : 'https://api.openai.com/v1');
     final customEffort = _customOpenAiReasoningEffort(config);
+    final disableThinking =
+        config.provider == LlmProvider.openaiCompatible &&
+        _normalizedReasoningEffort(config)?.toLowerCase() == 'none';
     final cacheKey =
-        'openai_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        '${config.provider.name}_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_dt=$disableThinking';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -1128,6 +1152,7 @@ class LLMService {
           _createHttpClient(),
           timeout: config.timeout,
           customReasoningEffort: customEffort,
+          disableThinking: disableThinking,
         ),
       ),
     );
@@ -1240,6 +1265,9 @@ class LLMService {
 
     bool timedOut = false;
     bool sawFinishReason = false;
+    String? lastFinishReason;
+    bool sawReasoningContent = false;
+    LLMUsage? streamUsage;
     DateTime? lastHeartbeatAt;
     const heartbeatInterval = Duration(seconds: 5);
 
@@ -1259,11 +1287,26 @@ class LLMService {
         },
       );
       await for (final event in timedStream) {
+        if (event.usage != null) {
+          final rawUsage = event.usage!;
+          streamUsage = LLMUsage(
+            promptTokens: rawUsage.promptTokens,
+            completionTokens: rawUsage.completionTokens ?? 0,
+            totalTokens: rawUsage.totalTokens,
+          );
+        }
         final choice = event.choices?.firstOrNull;
         if (choice != null) {
-          if (choice.finishReason != null ||
-              (choice.finishReasonValue?.isNotEmpty ?? false)) {
+          final chunkFinish = _normalizeFinishReason(
+            choice.finishReasonValue ?? choice.finishReason?.value,
+          );
+          if (chunkFinish != null) {
             sawFinishReason = true;
+            lastFinishReason = chunkFinish;
+          }
+
+          if (choice.delta.hasReasoningContent) {
+            sawReasoningContent = true;
           }
 
           final content = choice.delta.content;
@@ -1351,6 +1394,22 @@ class LLMService {
               config.timeout,
             );
       }
+      if (streamError == null &&
+          sawFinishReason &&
+          (lastFinishReason == 'length' || lastFinishReason == 'max_tokens')) {
+        yield LLMStreamChunk(
+          textDelta: '',
+          isDone: true,
+          finalResponse: LLMResponse(
+            text: '',
+            toolCalls: const [],
+            usage: streamUsage,
+            finishReason: lastFinishReason,
+            hadReasoning: sawReasoningContent,
+          ),
+        );
+        return;
+      }
       try {
         final fallback = await _generateOpenAIWithClient(
           client,
@@ -1423,6 +1482,9 @@ class LLMService {
       finalResponse: LLMResponse(
         text: finalText,
         toolCalls: toolCalls,
+        usage: streamUsage,
+        finishReason: lastFinishReason,
+        hadReasoning: sawReasoningContent,
       ),
     );
   }
@@ -1810,6 +1872,7 @@ class LLMService {
 
     final textBuffer = StringBuffer();
     final toolCalls = <LLMToolCall>[];
+    bool hadReasoning = false;
 
     for (final block in response.content) {
       if (block is anthropic.TextBlock) {
@@ -1818,10 +1881,22 @@ class LLMService {
         toolCalls.add(
           LLMToolCall(id: block.id, name: block.name, arguments: block.input),
         );
+      } else if (block is anthropic.ThinkingBlock ||
+          block is anthropic.RedactedThinkingBlock) {
+        hadReasoning = true;
       }
     }
 
-    return LLMResponse(text: textBuffer.toString(), toolCalls: toolCalls);
+    final finishReason = _normalizeFinishReason(
+      response.stopReasonValue ?? response.stopReason?.value,
+    );
+
+    return LLMResponse(
+      text: textBuffer.toString(),
+      toolCalls: toolCalls,
+      finishReason: finishReason,
+      hadReasoning: hadReasoning,
+    );
   }
 
   static Stream<LLMStreamChunk> _streamAnthropic(
@@ -1899,12 +1974,16 @@ class LLMService {
 
     final textBuffer = StringBuffer();
     final Map<int, Map<String, dynamic>> toolCallAccumulators = {};
+    String? lastStopReason;
+    bool sawThinking = false;
     DateTime? lastHeartbeatAt;
     const heartbeatInterval = Duration(seconds: 5);
 
     for (var attempt = 0; attempt < 2; attempt++) {
       final includeSampling = attempt == 0;
       var emittedAnyChunk = false;
+      lastStopReason = null;
+      sawThinking = false;
       try {
         final stream = client.messages.createStream(
           buildRequest(includeSampling: includeSampling),
@@ -1919,6 +1998,9 @@ class LLMService {
                 'name': block.name,
                 'arguments': StringBuffer(),
               };
+            } else if (block is anthropic.ThinkingBlock ||
+                block is anthropic.RedactedThinkingBlock) {
+              sawThinking = true;
             }
           } else if (event is anthropic.ContentBlockDeltaEvent) {
             final delta = event.delta;
@@ -1927,6 +2009,7 @@ class LLMService {
               textBuffer.write(delta.text);
               yield LLMStreamChunk(textDelta: delta.text);
             } else if (delta is anthropic.ThinkingDelta) {
+              sawThinking = true;
               final now = DateTime.now();
               if (lastHeartbeatAt == null ||
                   now.difference(lastHeartbeatAt) >= heartbeatInterval) {
@@ -1942,6 +2025,13 @@ class LLMService {
               if (acc != null) {
                 (acc['arguments'] as StringBuffer).write(delta.partialJson);
               }
+            }
+          } else if (event is anthropic.MessageDeltaEvent) {
+            final reason = _normalizeFinishReason(
+              event.delta.stopReasonValue ?? event.delta.stopReason?.value,
+            );
+            if (reason != null) {
+              lastStopReason = reason;
             }
           }
         }
@@ -1974,6 +2064,8 @@ class LLMService {
       finalResponse: LLMResponse(
         text: textBuffer.toString(),
         toolCalls: toolCalls,
+        finishReason: lastStopReason,
+        hadReasoning: sawThinking,
       ),
     );
   }
@@ -2246,11 +2338,21 @@ class LLMService {
 
     final text = response.text ?? '';
     final toolCalls = _extractGeminiToolCalls(response);
+    final rawFinish = response.candidates?.firstOrNull?.finishReason;
+    final finishReason =
+        (rawFinish != null && rawFinish != gemini.FinishReason.unspecified)
+        ? _normalizeFinishReason(gemini.finishReasonToString(rawFinish))
+        : null;
+    final hadReasoning =
+        response.allParts.any((p) => p is gemini.TextPart && p.thought == true) ||
+        (response.usageMetadata?.thoughtsTokenCount ?? 0) > 0;
 
     return LLMResponse(
       text: text,
       toolCalls: toolCalls,
       usage: _mapGeminiUsage(response.usageMetadata),
+      finishReason: finishReason,
+      hadReasoning: hadReasoning,
     );
   }
 
@@ -2345,11 +2447,15 @@ class LLMService {
     final textBuffer = StringBuffer();
     final toolCalls = <LLMToolCall>[];
     LLMUsage? latestUsage;
+    String? lastFinishReason;
+    bool sawThought = false;
     DateTime? lastHeartbeatAt;
     const heartbeatInterval = Duration(seconds: 5);
 
     for (var attempt = 0; attempt < 3; attempt++) {
       var emittedAnyChunk = false;
+      lastFinishReason = null;
+      sawThought = false;
       try {
         final stream = client.models.streamGenerateContent(
           model: model,
@@ -2359,6 +2465,22 @@ class LLMService {
         await for (final response in stream) {
           if (response.usageMetadata != null) {
             latestUsage = _mapGeminiUsage(response.usageMetadata);
+            if ((response.usageMetadata!.thoughtsTokenCount ?? 0) > 0) {
+              sawThought = true;
+            }
+          }
+          final rawFinish = response.candidates?.firstOrNull?.finishReason;
+          if (rawFinish != null && rawFinish != gemini.FinishReason.unspecified) {
+            lastFinishReason = _normalizeFinishReason(
+              gemini.finishReasonToString(rawFinish),
+            );
+          }
+
+          final hasThoughtPart = response.allParts.any(
+            (p) => p is gemini.TextPart && p.thought == true,
+          );
+          if (hasThoughtPart) {
+            sawThought = true;
           }
 
           final text = response.text;
@@ -2366,21 +2488,16 @@ class LLMService {
             emittedAnyChunk = true;
             textBuffer.write(text);
             yield LLMStreamChunk(textDelta: text);
-          } else {
-            final hasThoughtPart = response.allParts.any(
-              (p) => p is gemini.TextPart && p.thought == true,
-            );
-            if (hasThoughtPart) {
-              final now = DateTime.now();
-              if (lastHeartbeatAt == null ||
-                  now.difference(lastHeartbeatAt) >= heartbeatInterval) {
-                lastHeartbeatAt = now;
-                emittedAnyChunk = true;
-                yield const LLMStreamChunk(
-                  textDelta: '',
-                  statusMessage: 'Model reasoning...',
-                );
-              }
+          } else if (hasThoughtPart) {
+            final now = DateTime.now();
+            if (lastHeartbeatAt == null ||
+                now.difference(lastHeartbeatAt) >= heartbeatInterval) {
+              lastHeartbeatAt = now;
+              emittedAnyChunk = true;
+              yield const LLMStreamChunk(
+                textDelta: '',
+                statusMessage: 'Model reasoning...',
+              );
             }
           }
 
@@ -2411,6 +2528,8 @@ class LLMService {
         text: textBuffer.toString(),
         toolCalls: toolCalls,
         usage: latestUsage,
+        finishReason: lastFinishReason,
+        hadReasoning: sawThought,
       ),
     );
   }
@@ -2654,7 +2773,17 @@ class LLMService {
       }
     }
 
-    return LLMResponse(text: answer, toolCalls: toolCalls);
+    final finishReason = response.doneReason != null
+        ? _normalizeFinishReason(ollama.doneReasonToString(response.doneReason!))
+        : null;
+    final hadReasoning = response.message?.thinking?.isNotEmpty ?? false;
+
+    return LLMResponse(
+      text: answer,
+      toolCalls: toolCalls,
+      finishReason: finishReason,
+      hadReasoning: hadReasoning,
+    );
   }
 
   static Stream<LLMStreamChunk> _streamOllama(
@@ -2720,8 +2849,18 @@ class LLMService {
 
     final textBuffer = StringBuffer();
     final toolCalls = <LLMToolCall>[];
+    String? lastDoneReason;
+    bool sawThinking = false;
 
     await for (final event in stream) {
+      if (event.doneReason != null) {
+        lastDoneReason = _normalizeFinishReason(
+          ollama.doneReasonToString(event.doneReason!),
+        );
+      }
+      if (event.message?.thinking?.isNotEmpty ?? false) {
+        sawThinking = true;
+      }
       final content = event.message?.content;
       if (content != null && content.isNotEmpty) {
         textBuffer.write(content);
@@ -2755,6 +2894,8 @@ class LLMService {
       finalResponse: LLMResponse(
         text: textBuffer.toString(),
         toolCalls: toolCalls,
+        finishReason: lastDoneReason,
+        hadReasoning: sawThinking,
       ),
     );
   }
@@ -3339,11 +3480,13 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
     this.isMistral = false,
     this.timeout = const Duration(seconds: 180),
     this.customReasoningEffort,
+    this.disableThinking = false,
   });
   final http.Client _inner;
   final bool isMistral;
   final Duration timeout;
   final String? customReasoningEffort;
+  final bool disableThinking;
 
   static bool _sanitizeUsage(Map<String, dynamic> decoded) {
     bool changed = false;
@@ -3636,6 +3779,18 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
               customReasoningEffort!.isNotEmpty &&
               !patchedPayload.containsKey('reasoning_effort')) {
             patchedPayload['reasoning_effort'] = customReasoningEffort;
+          }
+          if (disableThinking) {
+            final existingKwargs = patchedPayload['chat_template_kwargs'];
+            if (existingKwargs is Map) {
+              final kwargsCopy = Map<String, dynamic>.from(existingKwargs);
+              kwargsCopy.putIfAbsent('enable_thinking', () => false);
+              patchedPayload['chat_template_kwargs'] = kwargsCopy;
+            } else if (existingKwargs == null) {
+              patchedPayload['chat_template_kwargs'] = <String, dynamic>{
+                'enable_thinking': false,
+              };
+            }
           }
           changed = true;
 
