@@ -527,7 +527,7 @@ Currently `LLMService.extractTextualToolCalls` recognizes fenced ```` ```json ``
 
 ---
 
-## 22. `dart_mcp_core` — Handle `finish_reason: "length"` Reasoning Exhaustion, Prevent Redundant Stream Fallback, & OpenAI-Compatible `enable_thinking` Control
+
 
 **Files:** `dart_mcp_core/lib/src/llm/llm_response.dart`, `dart_mcp_core/lib/src/llm/llm_service.dart`, `dart_mcp_core/lib/src/agents/agents_engine.dart`
 
@@ -556,3 +556,53 @@ When using reasoning models such as `zai-org/GLM-5.3` (high reasoning) on OpenAI
   - Verify `_streamOpenAIWithClient` with reasoning-only deltas + `finish_reason: "length"` does **not** trigger a second non-streaming HTTP request and returns `finishReason: 'length', hadReasoning: true`.
   - Verify `McpAgentEngine` logs the truncation warning, auto-retries once, and recovers when the retry emits a tool call or text (and surfaces a clear truncation message if the retry is also truncated).
   - Verify `chat_template_kwargs.enable_thinking = false` is injected only on `openaiCompatible` when `reasoningEffort == 'none'`.
+
+---
+
+## 23. `dart_mcp_core` — Core SSO/OAuth Auth Layer for LLM Providers (Device-Code Flow)
+
+**Files:** `dart_mcp_core/lib/src/models/models.dart` (`LlmConfig`), new `dart_mcp_core/lib/src/auth/`
+
+### Design
+- New `auth/` module in `dart_mcp_core` (shared by tealkit CLI, cli.vscode, and the Flutter UI app):
+  - `AuthMethod` enum on `LlmConfig`: `apiKey` (default, current behavior) | `oauthDeviceCode` | `oauthAuthorizationCode`.
+  - `OAuthProviderConfig` model: `clientId`, `authorizeUrl`, `tokenUrl`, `deviceAuthUrl`, `scopes`, `redirectPort`.
+  - Built-in provider presets: **Anthropic** (claude.ai OAuth, device-code), **OpenAI** (ChatGPT login flow), generic OIDC.
+  - `TokenStore` interface + file-based implementation (`~/.tealkit/auth/<provider>.json`, chmod 600): stores `access_token`, `refresh_token`, `expires_at`.
+  - `DeviceCodeFlow.start()` → POST `deviceAuthUrl` → surface `verification_uri` + `user_code` to the caller (CLI prints, UI shows dialog) → poll `tokenUrl` per RFC 8628 (`interval`, honor `slow_down`) → persist via `TokenStore`.
+  - `AuthorizationCodeFlow` (UI targets only): loopback HTTP listener + system browser launch.
+  - Auto-refresh: `AuthInterceptor`-style helper that checks `expires_at`, refreshes via `refresh_token` grant before attaching `Authorization: Bearer <token>`.
+
+### Tasks
+- [ ] Add `AuthMethod`, `OAuthProviderConfig`, `TokenStore`, `FileTokenStore`, `DeviceCodeFlow`, `AuthorizationCodeFlow`, `AuthSession` (token + expiry + refresh) to `dart_mcp_core/lib/src/auth/`.
+- [ ] Extend `LlmConfig` with `authMethod`, `oauthConfig` (nullable); keep `api_key` path fully backward-compatible.
+- [ ] Extend `LlmProvider` presets: add `anthropicOAuth` / `openaiOAuth` endpoints in a provider registry.
+- [ ] Wire token resolution into the HTTP clients in `llm_service.dart` (Anthropic `_buildAnthropicMessages` request layer + `_streamOpenAIWithClient`): if `authMethod != apiKey`, attach OAuth bearer token and skip static `api_key` header.
+- [ ] Unit tests: device-code polling (success, `slow_down`, `authorization_pending`, timeout), token refresh on expiry, file token store round-trip, header selection per `authMethod`.
+- [ ] Manual test: real Anthropic device-code login from CLI.
+
+---
+
+## 24. `tealkit` CLI & `cli.vscode` — SSO Login UX (`tealkit login`)
+
+**Files:** `tealkit/cli/lib/src/config/llm_config_manager.dart`, `tealkit/cli/lib/src/config/llm.yaml` (+ sample), CLI command layer
+
+### Tasks
+- [ ] New `tealkit login [profile]` command: runs device-code flow for the profile's provider, prints `verification_uri` + `user_code`, waits, persists token via `FileTokenStore`.
+- [ ] `tealkit logout [profile]`, `tealkit auth status` (shows per-profile auth method + token expiry).
+- [ ] `llm.yaml` schema: optional `auth: sso` (or `auth: sso` per profile) alongside `api_key: "${ENV_VAR}"`; `llm_config_manager.dart` parses it into `LlmConfig.authMethod`.
+- [ ] cli.vscode extension: status-bar auth indicator + `TealKit: Sign In` command reusing the same device-code flow (extension opens browser, CLI-side token store is read by the CLI subprocess).
+- [ ] Update `llm.yaml.sample` and USAGE_EXAMPLES.md with SSO examples.
+- [ ] Tests: config parsing for `auth: sso`, token-store integration in command runner.
+
+---
+
+## 25. `flutter_ui_mcp_core` / tealkit UI — Surface SSO Login in the App (Optional, after #23)
+
+**Files:** `flutter_ui_mcp_core` settings/profile editor, tealkit UI provider settings screen
+
+### Tasks
+- [ ] Settings UI: per-profile auth method selector (`API key` / `SSO login`); SSO shows device-code dialog with `user_code`, `verification_uri`, copy button, and polling spinner.
+- [ ] Mobile/web note: `AuthorizationCodeFlow` (loopback listener) only on desktop; mobile falls back to device-code.
+- [ ] Honor `TokenStore` abstraction with a path_provider-backed store on mobile.
+- [ ] Tests: widget tests for the SSO dialog states (pending/complete/error).

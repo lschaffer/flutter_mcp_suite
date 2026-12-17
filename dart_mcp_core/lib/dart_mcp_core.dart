@@ -2,6 +2,9 @@
 // Agent execution engine, LLM adapters, MCP clients, and tool orchestration
 // — no Flutter dependency.
 
+// Auth (SSO/OAuth for LLM providers)
+export 'src/auth/auth.dart';
+
 // Models
 export 'src/models/models.dart';
 export 'src/models/skill_manifest.dart';

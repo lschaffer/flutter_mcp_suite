@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
+import '../auth/auth_method.dart';
+
 // ═══════════════════════════════════════════════════════════════
 // 1. LLM Configuration Models
 // ═══════════════════════════════════════════════════════════════
@@ -123,6 +125,14 @@ class LlmConfig {
   final bool useSafeToolCall;
   final bool useStreaming;
 
+  /// How this profile authenticates: static API key (default) or OAuth SSO.
+  /// See `dart_mcp_core/src/auth/` for the OAuth implementations.
+  final AuthMethod authMethod;
+
+  /// OAuth provider id (`anthropic`, `openai`, `oidc`, or custom) used to
+  /// look up [OAuthProviderConfig] presets / stored tokens. Null for apiKey.
+  final String? oauthProviderId;
+
   const LlmConfig({
     this.id,
     this.name,
@@ -149,6 +159,8 @@ class LlmConfig {
     this.useNativeToolCall = true,
     this.useSafeToolCall = false,
     this.useStreaming = false,
+    this.authMethod = AuthMethod.apiKey,
+    this.oauthProviderId,
   });
 
   /// Duration timeout for HTTP requests, defaulting to 3 minutes (180 seconds).
@@ -179,6 +191,12 @@ class LlmConfig {
     if (provider == LlmProvider.ollama ||
         provider == LlmProvider.openaiCompatible) {
       return baseUrl.trim().isNotEmpty;
+    }
+    // OAuth profiles are "configured" once tokens exist; the auth layer
+    // resolves the actual header, so we treat the profile as configured here.
+    if (authMethod == AuthMethod.oauthDeviceCode ||
+        authMethod == AuthMethod.oauthAuthorizationCode) {
+      return oauthProviderId != null && oauthProviderId!.trim().isNotEmpty;
     }
     return apiKey.trim().isNotEmpty;
   }
@@ -219,6 +237,8 @@ class LlmConfig {
     bool? useNativeToolCall,
     bool? useSafeToolCall,
     bool? useStreaming,
+    AuthMethod? authMethod,
+    String? oauthProviderId,
   }) {
     return LlmConfig(
       id: id ?? this.id,
@@ -249,6 +269,8 @@ class LlmConfig {
       useNativeToolCall: useNativeToolCall ?? this.useNativeToolCall,
       useSafeToolCall: useSafeToolCall ?? this.useSafeToolCall,
       useStreaming: useStreaming ?? this.useStreaming,
+      authMethod: authMethod ?? this.authMethod,
+      oauthProviderId: oauthProviderId ?? this.oauthProviderId,
     );
   }
 
@@ -283,6 +305,8 @@ class LlmConfig {
     'useNativeToolCall': useNativeToolCall,
     'useSafeToolCall': useSafeToolCall,
     'useStreaming': useStreaming,
+    'authMethod': authMethod.configKey,
+    if (oauthProviderId != null) 'oauthProviderId': oauthProviderId,
   };
 
   factory LlmConfig.fromJson(Map<String, dynamic> json) {
@@ -334,6 +358,11 @@ class LlmConfig {
       useNativeToolCall: json['useNativeToolCall'] as bool? ?? true,
       useSafeToolCall: json['useSafeToolCall'] as bool? ?? false,
       useStreaming: json['useStreaming'] as bool? ?? false,
+      authMethod: AuthMethod.fromConfigKey(
+        (json['authMethod'] ?? json['auth_method']) as String?,
+      ),
+      oauthProviderId:
+          (json['oauthProviderId'] ?? json['oauth_provider_id']) as String?,
     );
   }
 
