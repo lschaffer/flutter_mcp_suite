@@ -223,6 +223,8 @@ class FsWriteFileTool extends BaseCodingTool {
   @override
   String get name => 'fs_write_file';
   @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.write;
+  @override
   String get description => 'Write file contents.';
   @override
   Map<String, dynamic> get inputSchema => {
@@ -242,6 +244,8 @@ class FsReplaceTextTool extends BaseCodingTool {
   FsReplaceTextTool({super.workingDirectory});
   @override
   String get name => 'fs_replace_text';
+  @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.write;
   @override
   String get description => 'Replace text in file.';
   @override
@@ -298,6 +302,8 @@ class TerminalExecTool extends BaseCodingTool {
   @override
   String get name => 'terminal_exec';
   @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.execute;
+  @override
   String get description => 'Execute terminal commands.';
   @override
   Map<String, dynamic> get inputSchema => {
@@ -314,6 +320,8 @@ class FetchWebTool extends BaseCodingTool {
   FetchWebTool({super.workingDirectory});
   @override
   String get name => 'fetch_web';
+  @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.network;
   @override
   String get description => 'Fetch web content.';
   @override
@@ -349,6 +357,8 @@ class FsCreateDirTool extends BaseCodingTool {
   @override
   String get name => 'fs_create_dir';
   @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.write;
+  @override
   String get description => 'Create directory.';
   @override
   Map<String, dynamic> get inputSchema => {
@@ -365,6 +375,8 @@ class FsMoveTool extends BaseCodingTool {
   FsMoveTool({super.workingDirectory});
   @override
   String get name => 'fs_move';
+  @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.write;
   @override
   String get description => 'Move or rename file/directory.';
   @override
@@ -385,6 +397,8 @@ class FsDeleteTool extends BaseCodingTool {
   FsDeleteTool({super.workingDirectory});
   @override
   String get name => 'fs_delete';
+  @override
+  ToolRiskLevel get riskLevel => ToolRiskLevel.delete;
   @override
   String get description => 'Delete file or directory.';
   @override

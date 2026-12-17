@@ -1884,7 +1884,7 @@ class FsDeleteTool extends BaseCodingTool {
       'Delete a file or directory within the workspace. For non-empty directories, set recursive=true.';
 
   @override
-  ToolRiskLevel get riskLevel => ToolRiskLevel.write;
+  ToolRiskLevel get riskLevel => ToolRiskLevel.delete;
 
   @override
   Map<String, dynamic> get inputSchema => {

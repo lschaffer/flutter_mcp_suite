@@ -160,3 +160,30 @@ Future<void> openOrShareExportedFile({
     await Process.run('xdg-open', [savedPath]);
   }
 }
+
+/// Resolves the persistent OAuth token storage directory on native platforms.
+///
+/// Desktop targets check `TEALKIT_AUTH_DIR` then `~/.tealkit/auth` so tokens
+/// stay aligned with the CLI, falling back to [getApplicationSupportDirectory].
+/// Mobile targets store tokens under `<ApplicationSupportDirectory>/auth`.
+Future<String?> resolveAppAuthDirectory() async {
+  try {
+    if (Platform.isAndroid || Platform.isIOS) {
+      final supportDir = await getApplicationSupportDirectory();
+      return p.join(supportDir.path, 'auth');
+    }
+    final envDir = Platform.environment['TEALKIT_AUTH_DIR'];
+    if (envDir != null && envDir.trim().isNotEmpty) {
+      return envDir.trim();
+    }
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    if (home != null && home.trim().isNotEmpty) {
+      return p.join(home.trim(), '.tealkit', 'auth');
+    }
+    final supportDir = await getApplicationSupportDirectory();
+    return p.join(supportDir.path, 'auth');
+  } catch (_) {
+    return null;
+  }
+}

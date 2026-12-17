@@ -1,3 +1,10 @@
+## 1.5.34
+
+* **Human-in-the-Loop Workspace Edits Pass-Through (`flutter_ui_mcp_widget.dart`)**:
+  * Forwarded `showAcceptEditsInWorkspace` based on `allowedProjectRoots` to `PendingToolApprovalCard`.
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.28`) and `flutter_ui_mcp_core` (`^1.5.34`).
+
 ## 1.5.33
 
 * **Synchronized Suite Upgrade**:

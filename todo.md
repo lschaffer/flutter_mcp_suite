@@ -574,35 +574,73 @@ When using reasoning models such as `zai-org/GLM-5.3` (high reasoning) on OpenAI
   - Auto-refresh: `AuthInterceptor`-style helper that checks `expires_at`, refreshes via `refresh_token` grant before attaching `Authorization: Bearer <token>`.
 
 ### Tasks
-- [ ] Add `AuthMethod`, `OAuthProviderConfig`, `TokenStore`, `FileTokenStore`, `DeviceCodeFlow`, `AuthorizationCodeFlow`, `AuthSession` (token + expiry + refresh) to `dart_mcp_core/lib/src/auth/`.
-- [ ] Extend `LlmConfig` with `authMethod`, `oauthConfig` (nullable); keep `api_key` path fully backward-compatible.
-- [ ] Extend `LlmProvider` presets: add `anthropicOAuth` / `openaiOAuth` endpoints in a provider registry.
-- [ ] Wire token resolution into the HTTP clients in `llm_service.dart` (Anthropic `_buildAnthropicMessages` request layer + `_streamOpenAIWithClient`): if `authMethod != apiKey`, attach OAuth bearer token and skip static `api_key` header.
-- [ ] Unit tests: device-code polling (success, `slow_down`, `authorization_pending`, timeout), token refresh on expiry, file token store round-trip, header selection per `authMethod`.
+- [x] Add `AuthMethod`, `OAuthProviderConfig`, `TokenStore`, `FileTokenStore`, `DeviceCodeFlow` (`OAuthService`), `AuthorizationCodeFlow`, `AuthSession` (token + expiry + refresh) to `dart_mcp_core/lib/src/auth/`.
+- [x] Isolate `dart:io` behind conditional `if (dart.library.io)` exports (`file_token_store_io.dart` / `_stub.dart`, `authorization_code_flow_io.dart` / `_stub.dart`) to keep `dart_mcp_core` 100% Web/WASM compatible.
+- [x] Extend `LlmConfig` with `authMethod`, `oauthProviderId`, `oauthConfig` (nullable) and `resolvedOAuthProviderConfig`; keep `api_key` path fully backward-compatible.
+- [x] Extend `LlmProvider` / `OAuthProviderConfig` presets: add `anthropic` / `openai` / `genericOidc` endpoints in a provider registry.
+- [x] Wire token resolution into the SDK `AuthProvider` / HTTP transport layers in `llm_service.dart` (Anthropic `_OAuthAnthropicAuthProvider` with `BearerTokenCredentials`, Gemini `_OAuthGeminiAuthProvider`, OpenAI-compatible/Mistral header injection, and `fetchModels`): if `authMethod != apiKey`, attach refreshed OAuth bearer token and skip static `api_key` header.
+- [x] Unit tests: device-code polling (success, `slow_down`, `authorization_pending`, `access_denied`, `expired_token`, timeout), token refresh on expiry (`AuthSession`), PKCE `AuthorizationCodeFlow` loopback, `FileTokenStore` round-trip, and `LLMService` header selection per `authMethod`.
 - [ ] Manual test: real Anthropic device-code login from CLI.
 
 ---
 
 ## 24. `tealkit` CLI & `cli.vscode` — SSO Login UX (`tealkit login`)
 
-**Files:** `tealkit/cli/lib/src/config/llm_config_manager.dart`, `tealkit/cli/lib/src/config/llm.yaml` (+ sample), CLI command layer
-
-### Tasks
-- [ ] New `tealkit login [profile]` command: runs device-code flow for the profile's provider, prints `verification_uri` + `user_code`, waits, persists token via `FileTokenStore`.
-- [ ] `tealkit logout [profile]`, `tealkit auth status` (shows per-profile auth method + token expiry).
-- [ ] `llm.yaml` schema: optional `auth: sso` (or `auth: sso` per profile) alongside `api_key: "${ENV_VAR}"`; `llm_config_manager.dart` parses it into `LlmConfig.authMethod`.
-- [ ] cli.vscode extension: status-bar auth indicator + `TealKit: Sign In` command reusing the same device-code flow (extension opens browser, CLI-side token store is read by the CLI subprocess).
-- [ ] Update `llm.yaml.sample` and USAGE_EXAMPLES.md with SSO examples.
-- [ ] Tests: config parsing for `auth: sso`, token-store integration in command runner.
+Moved to [`../mobile_ai_agent/todo.md`](file:///c:/projects/ls/mobile_ai_agent/todo.md) (belongs to TealKit CLI & `cli.vscode`).
 
 ---
 
-## 25. `flutter_ui_mcp_core` / tealkit UI — Surface SSO Login in the App (Optional, after #23)
+## 25. `flutter_ui_mcp_core` — Surface SSO Login in Settings UI (Optional, after #23)
 
-**Files:** `flutter_ui_mcp_core` settings/profile editor, tealkit UI provider settings screen
+**Files:** `flutter_ui_mcp_core/lib/src/widgets/llm_config_form.dart`, `flutter_ui_mcp_core/lib/src/widgets/llm_profiles_tab.dart` (consumed by example apps and TealKit UI)
 
 ### Tasks
-- [ ] Settings UI: per-profile auth method selector (`API key` / `SSO login`); SSO shows device-code dialog with `user_code`, `verification_uri`, copy button, and polling spinner.
-- [ ] Mobile/web note: `AuthorizationCodeFlow` (loopback listener) only on desktop; mobile falls back to device-code.
-- [ ] Honor `TokenStore` abstraction with a path_provider-backed store on mobile.
-- [ ] Tests: widget tests for the SSO dialog states (pending/complete/error).
+- [x] Settings UI: per-profile auth method selector (`API key` / `SSO login`); SSO shows device-code dialog with `user_code`, `verification_uri`, copy button, and polling spinner (`SteppedThinkingSpinner`).
+- [x] Mobile/web note: `AuthorizationCodeFlow` (loopback listener) only on desktop (`AuthorizationCodeFlow.isSupported` & `SsoLoginDialog.supportsDesktopLoopback`); mobile/web falls back to device-code.
+- [x] Honor `TokenStore` abstraction with a `path_provider`-backed (desktop/mobile via `platform_io` + `AppTokenStore`) or host-injected (`FlutterAuthRegistry.configure`) store.
+- [x] Tests: widget tests for the SSO dialog states (pending/complete/error, mobile/web fallback, `LlmConfigForm` / `LlmProfilesTab` SSO wiring) in `flutter_ui_mcp_core/test/sso_login_dialog_test.dart`.
+
+
+---
+
+## 26. `dart_mcp_core` & `flutter_ui_mcp_core` — Remove Legacy `hasDuplicateSignature` Force-No-Tools Short-Circuit
+
+**Files:** `dart_mcp_core/lib/src/agents/agents_engine.dart` (`L1670-L1731`), `flutter_ui_mcp_core/lib/playground_controller.dart` (`L3001-L3064`)
+
+### Root Cause Observed
+Both `McpAgentEngine` and `PlaygroundController` still contain a legacy single-duplicate check (`executedSignatures.contains(signature)` / `_executedToolCallSignatures.contains(toolSignature)`) right below `ToolLoopGuard`:
+- In coding sessions, re-reading a file (`fs_read_file`), re-running `git status`, or re-running tests (`cargo test` / `dart test`) after an edit is completely normal — yet `hasDuplicateSignature` triggers on the **very first repeat** of identical `toolName|arguments` within a step.
+- When it triggers, it sets `forceNoToolCalls = true` / `_forceNoToolCallsNextTurn = true` and injects `"Do NOT call this tool or any other tool again..."`, stripping **all tools (`mcpTools = []`)** on the very next LLM turn:
+  1. Models with no tool schema fall back to printing literal `[tool call] fs_read_file(...)` as text, which `LLMService.extractTextualToolCalls` intentionally skips when `tools.isEmpty` (and retrying works immediately because `forceNoToolCalls` resets).
+  2. Smart models report *"tool budget exhausted mid-inspection"* even when `maxToolIterations` is `0` (unlimited).
+
+### Required Fixes
+- [ ] **Remove `hasDuplicateSignature` short-circuit (`agents_engine.dart` & `playground_controller.dart`):**
+  - Keep `hasDuplicateId` (only for true protocol duplicate tool-call IDs) and rely on `ToolLoopGuard` (already running immediately above) to detect genuine consecutive infinite loops without blocking legitimate re-reads or re-runs.
+  - Ensure `forceNoToolCalls` is only triggered by `LoopAction.block` (true consecutive loop) or an explicit `maxToolIterations > 0` cap — never on a single repeated read/check.
+- [ ] **Unit Tests:**
+  - Verify calling `fs_read_file({"path": "tasks.md"})` twice in a step (e.g. before and after an edit, or after another tool call) succeeds without triggering `forceNoToolCalls` or stripping `mcpTools`.
+  - Verify `ToolLoopGuard` still blocks true consecutive infinite loops (`>= maxConsecutiveRepeats`).
+
+
+---
+
+## 27. `dart_mcp_core` & `flutter_ui_mcp_core` — Refined Human-in-the-Loop (Claude-Style `Accept Edits` Mode & `ToolRiskLevel.delete`)
+
+**Files:** `dart_mcp_core/lib/src/mcp/local_tools.dart`, `dart_mcp_core/lib/src/tools/coding_tools.dart`, new `dart_mcp_core/lib/src/mcp/tool_permission_policy.dart`, `flutter_ui_mcp_core/lib/src/services/tool_permission_service.dart`, `flutter_ui_mcp_core/lib/playground_controller.dart`
+
+### Design
+- Split destructive file deletion out of generic `ToolRiskLevel.write` and centralize permission evaluation in `dart_mcp_core` so Flutter App, CLI, VS Code, Visual Studio, and ThiesCoder share one canonical policy engine:
+  - **Add `ToolRiskLevel.delete`** in `local_tools.dart` and assign it to `FsDeleteFileTool` (`fs_delete`, `fs_delete_file`), keeping `fs_write_file`, `fs_replace_text`, `fs_patch_file`, `fs_create_dir` as `ToolRiskLevel.write`.
+  - **Add pure-Dart `PermissionMode` & `ToolPermissionPolicy` in `dart_mcp_core`:**
+    - `PermissionMode.ask`: auto-approve `read`; ask confirmation for `write`, `delete`, `execute`.
+    - `PermissionMode.acceptEdits` *(Claude Code style)*: auto-approve `read` + `write` (create/edit/patch files & create dirs) **strictly when the canonicalized target path resolves inside `allowedProjectRoots`**; still require confirmation for `delete`, writes outside allowed project folders, and `execute` (`terminal_exec`).
+    - `PermissionMode.fullAuto`: auto-approve `read`, `write`, `execute`, `network` (`delete` remains separately toggleable via `autoApproveDelete`, default `false`).
+    - `PermissionMode.custom`: explicit per-category booleans (`read`, `write`, `delete`, `execute`, `network`).
+  - **Path-containment evaluator**: `policy.shouldAutoApprove(toolName, arguments, riskLevel, allowedProjectRoots: ...)` canonicalizes relative/absolute target paths (`path` / `file` / `filePath` / `destination`) and verifies containment (`p.isWithin`) before auto-approving `write` in `acceptEdits` mode.
+
+### Tasks
+- [x] Add `ToolRiskLevel.delete` to `dart_mcp_core/lib/src/mcp/local_tools.dart` and update `FsDeleteFileTool` in `coding_tools.dart` (plus `inferRiskLevel` for `*delete*` / `*remove*`).
+- [x] Add `PermissionMode` and `ToolPermissionPolicy` (`shouldAutoApprove`, YAML/JSON serialization, backward-compatible defaults) in `dart_mcp_core`.
+- [x] Update `flutter_ui_mcp_core`'s `ToolPermissionSettings` & `PlaygroundController` (`L2671`, `L3102`) to delegate to `ToolPermissionPolicy` with the active workspace root(s) and add `ToolApprovalDecision.acceptEditsInWorkspace` to the approval card.
+- [x] Unit tests: `acceptEdits` auto-approves `fs_write_file` / `fs_replace_text` inside `allowedProjectRoots`, rejects/prompts on `../escape` path traversal, prompts on `fs_delete_file` and `terminal_exec`, and preserves backward compatibility with existing `permissions.yaml`.

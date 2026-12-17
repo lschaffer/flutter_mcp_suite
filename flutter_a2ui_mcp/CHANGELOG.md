@@ -1,3 +1,8 @@
+## 1.2.18
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.28`) and `flutter_ui_mcp_core` (`^1.5.34`) with OAuth/OIDC auth layer support, `ToolRiskLevel.delete`, `PermissionMode.acceptEdits`, and `ToolPermissionPolicy`.
+
 ## 1.2.17
 
 - **Synchronized Suite Upgrade**:

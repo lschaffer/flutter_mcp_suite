@@ -8,11 +8,13 @@ import '../services/tool_permission_service.dart';
 class PendingToolApprovalCard extends StatelessWidget {
   final PendingToolApproval approval;
   final void Function(ToolApprovalDecision decision) onDecision;
+  final bool showAcceptEditsInWorkspace;
 
   const PendingToolApprovalCard({
     super.key,
     required this.approval,
     required this.onDecision,
+    this.showAcceptEditsInWorkspace = true,
   });
 
   @override
@@ -22,6 +24,7 @@ class PendingToolApprovalCard extends StatelessWidget {
 
     final riskColor = switch (approval.riskLevel) {
       ToolRiskLevel.execute => const Color(0xFFEF4444), // Red 500
+      ToolRiskLevel.delete => const Color(0xFFE11D48), // Rose 600
       ToolRiskLevel.write => const Color(0xFFF97316), // Orange 500
       ToolRiskLevel.network => const Color(0xFF06B6D4), // Cyan 500
       ToolRiskLevel.read => const Color(0xFF22C55E), // Green 500
@@ -251,6 +254,40 @@ class PendingToolApprovalCard extends StatelessWidget {
                   ),
                   onPressed: () => onDecision(ToolApprovalDecision.deny),
                 ),
+                if (showAcceptEditsInWorkspace &&
+                    approval.riskLevel == ToolRiskLevel.write)
+                  OutlinedButton.icon(
+                    icon: const Icon(
+                      Icons.edit_note_rounded,
+                      size: 16,
+                      color: Color(0xFFF97316),
+                    ),
+                    label: Text(
+                      'Accept Edits in Workspace',
+                      style: TextStyle(
+                        color: isDark
+                            ? const Color(0xFFFB923C)
+                            : const Color(0xFFC2410C),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                        color: const Color(0xFFF97316).withAlpha(160),
+                        width: 1.2,
+                      ),
+                      backgroundColor: const Color(0xFFF97316).withAlpha(25),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    onPressed: () =>
+                        onDecision(ToolApprovalDecision.acceptEditsInWorkspace),
+                  ),
                 OutlinedButton.icon(
                   icon: Icon(Icons.bolt, size: 16, color: accentTeal),
                   label: Text(

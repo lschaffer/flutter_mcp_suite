@@ -17,6 +17,7 @@ import 'src/skills/web_skill_storage_adapter.dart';
 import 'src/models/sub_agent_execution.dart';
 import 'src/eval/eval_controller.dart';
 import 'src/utils/image_optimizer.dart';
+import 'src/services/flutter_token_store.dart';
 import 'src/services/model_pricing_service.dart';
 import 'src/services/tool_permission_service.dart';
 
@@ -595,6 +596,83 @@ class PlaygroundController extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<String> _additionalAllowedProjectRoots = const [];
+
+  /// Active project/workspace roots used for scoped auto-approval (such as
+  /// [PermissionMode.acceptEdits]). Includes [workspaceDirectory] if set.
+  List<String> get allowedProjectRoots {
+    final roots = <String>[];
+    final ws = _workspaceDirectory.trim();
+    if (ws.isNotEmpty) roots.add(ws);
+    for (final r in _additionalAllowedProjectRoots) {
+      final trimmed = r.trim();
+      if (trimmed.isNotEmpty && !roots.contains(trimmed)) {
+        roots.add(trimmed);
+      }
+    }
+    return List.unmodifiable(roots);
+  }
+
+  /// Sets additional allowed project roots beyond [workspaceDirectory].
+  set allowedProjectRoots(List<String> roots) {
+    _additionalAllowedProjectRoots = roots
+        .map((r) => r.trim())
+        .where((r) => r.isNotEmpty)
+        .toList(growable: false);
+    notifyListeners();
+  }
+
+  Future<MCPToolResult?> _evaluateHitlToolApproval({
+    required String toolName,
+    required Map<String, dynamic> arguments,
+    ToolRiskLevel? explicitRisk,
+    void Function(ToolRiskLevel risk)? onWaitingForApproval,
+    void Function(ToolRiskLevel risk, ToolApprovalDecision decision)? onDecision,
+  }) async {
+    final risk = ToolPermissionPolicy.inferRiskLevel(toolName, explicitRisk);
+    final isApproved = _permissions.shouldAutoApprove(
+      toolName,
+      arguments,
+      explicitRisk: explicitRisk,
+      allowedProjectRoots: allowedProjectRoots,
+    );
+    if (isApproved) return null;
+
+    onWaitingForApproval?.call(risk);
+
+    final completer = Completer<ToolApprovalDecision>();
+    final pending = PendingToolApproval(
+      id: const Uuid().v4(),
+      toolName: toolName,
+      arguments: arguments,
+      riskLevel: risk,
+      completer: completer,
+    );
+    _pendingToolApproval = pending;
+    notifyListeners();
+
+    final decision = await completer.future;
+    _pendingToolApproval = null;
+    notifyListeners();
+
+    if (decision == ToolApprovalDecision.alwaysAccept) {
+      _permissions.setAutoApproved(risk, true);
+      _permissions.save();
+    } else if (decision == ToolApprovalDecision.acceptEditsInWorkspace) {
+      _permissions.mode = PermissionMode.acceptEdits;
+      _permissions.save();
+    }
+
+    onDecision?.call(risk, decision);
+
+    if (decision == ToolApprovalDecision.deny) {
+      return MCPToolResult.error(
+        'Tool execution of "$toolName" was REJECTED by user.',
+      );
+    }
+    return null;
+  }
+
   PendingToolApproval? _pendingToolApproval;
 
   /// Active tool call paused and waiting for human approval.
@@ -706,6 +784,8 @@ class PlaygroundController extends ChangeNotifier {
     this.systemPromptTemplates,
     this.showSystemPromptTemplates = true,
     this.attachmentTextExtractor,
+    TokenStore? tokenStore,
+    OAuthService? oauthService,
   }) : _llmConfig = _sanitizeInitialLlmConfig(
          (initialLlmConfigs != null && initialLlmConfigs.isNotEmpty)
              ? initialLlmConfigs.first
@@ -716,6 +796,14 @@ class PlaygroundController extends ChangeNotifier {
        _progressiveMcpDiscovery =
            progressiveMcpDiscovery || toolDeliveryStrategy == 'progressive',
        _storage = storageDelegate ?? SharedPreferencesStorageDelegate() {
+    if (tokenStore != null || oauthService != null) {
+      FlutterAuthRegistry.configure(
+        tokenStore: tokenStore,
+        oauthService: oauthService,
+      );
+    } else {
+      FlutterAuthRegistry.ensureInitialized();
+    }
     if (initialLlmConfigs != null) {
       for (final c in initialLlmConfigs) {
         final sanitized = _sanitizeInitialLlmConfig(c);
@@ -836,6 +924,9 @@ class PlaygroundController extends ChangeNotifier {
     _messages.add(message);
     notifyListeners();
   }
+
+  /// Active OAuth service used for SSO login, refresh, and token lookup.
+  OAuthService get oauthService => FlutterAuthRegistry.oauthService;
 
   static LlmConfig _sanitizeInitialLlmConfig(LlmConfig? config) {
     if (config == null) {
@@ -2667,37 +2758,20 @@ class PlaygroundController extends ChangeNotifier {
                               toolRes = planGuard;
                             } else {
                               // 2. Human-in-the-Loop Tool Permissions
-                              final explicitRisk = localMatch.isNotEmpty ? localMatch.first.riskLevel : null;
-                              final risk = ToolPermissionSettings.inferRiskLevel(call.name, explicitRisk);
-                              final isApproved = _permissions.isAutoApproved(risk);
-
-                              if (!isApproved) {
-                                subExec.addProgress('Waiting for approval for ${call.name}...');
-                                notifyListeners();
-
-                                final completer = Completer<ToolApprovalDecision>();
-                                final pending = PendingToolApproval(
-                                  id: const Uuid().v4(),
-                                  toolName: call.name,
-                                  arguments: call.arguments,
-                                  riskLevel: risk,
-                                  completer: completer,
-                                );
-                                _pendingToolApproval = pending;
-                                notifyListeners();
-
-                                final decision = await completer.future;
-                                _pendingToolApproval = null;
-                                notifyListeners();
-
-                                if (decision == ToolApprovalDecision.alwaysAccept) {
-                                  _permissions.setAutoApproved(risk, true);
-                                  _permissions.save();
-                                } else if (decision == ToolApprovalDecision.deny) {
-                                  final rejectMsg = 'Tool execution of "${call.name}" was REJECTED by user.';
-                                  toolRes = MCPToolResult.error(rejectMsg);
-                                }
-                              }
+                              final explicitRisk = localMatch.isNotEmpty
+                                  ? localMatch.first.riskLevel
+                                  : null;
+                              toolRes = await _evaluateHitlToolApproval(
+                                toolName: call.name,
+                                arguments: call.arguments,
+                                explicitRisk: explicitRisk,
+                                onWaitingForApproval: (_) {
+                                  subExec.addProgress(
+                                    'Waiting for approval for ${call.name}...',
+                                  );
+                                  notifyListeners();
+                                },
+                              );
 
                               if (toolRes == null) {
                                 if (localMatch.isNotEmpty) {
@@ -3098,37 +3172,30 @@ class PlaygroundController extends ChangeNotifier {
 
             // 2. Human-in-the-Loop Tool Permissions
             if (result == null) {
-              final explicitRisk = localMatch.isNotEmpty ? localMatch.first.riskLevel : null;
-              final risk = ToolPermissionSettings.inferRiskLevel(call.name, explicitRisk);
-              final isApproved = _permissions.isAutoApproved(risk);
-
-              if (!isApproved) {
-                _log('⚠️ Tool Approval Requested for: ${call.name} ($risk)');
-                final completer = Completer<ToolApprovalDecision>();
-                final pending = PendingToolApproval(
-                  id: const Uuid().v4(),
-                  toolName: call.name,
-                  arguments: call.arguments,
-                  riskLevel: risk,
-                  completer: completer,
-                );
-                _pendingToolApproval = pending;
-                notifyListeners();
-
-                final decision = await completer.future;
-                _pendingToolApproval = null;
-                notifyListeners();
-
-                if (decision == ToolApprovalDecision.alwaysAccept) {
-                  _permissions.setAutoApproved(risk, true);
-                  _permissions.save();
-                  _log('Auto-approval enabled for risk level: $risk');
-                } else if (decision == ToolApprovalDecision.deny) {
-                  final rejectMsg = 'Tool execution of "${call.name}" was REJECTED by user.';
-                  _log('❌ $rejectMsg');
-                  result = MCPToolResult.error(rejectMsg);
-                }
-              }
+              final explicitRisk =
+                  localMatch.isNotEmpty ? localMatch.first.riskLevel : null;
+              result = await _evaluateHitlToolApproval(
+                toolName: call.name,
+                arguments: call.arguments,
+                explicitRisk: explicitRisk,
+                onWaitingForApproval: (risk) => _log(
+                  '⚠️ Tool Approval Requested for: ${call.name} ($risk)',
+                ),
+                onDecision: (risk, decision) {
+                  if (decision == ToolApprovalDecision.alwaysAccept) {
+                    _log('Auto-approval enabled for risk level: $risk');
+                  } else if (decision ==
+                      ToolApprovalDecision.acceptEditsInWorkspace) {
+                    _log(
+                      'Session permission mode switched to acceptEdits within workspace.',
+                    );
+                  } else if (decision == ToolApprovalDecision.deny) {
+                    _log(
+                      '❌ Tool execution of "${call.name}" was REJECTED by user.',
+                    );
+                  }
+                },
+              );
             }
 
             result ??= await _executeToolWithCancellation(() async {

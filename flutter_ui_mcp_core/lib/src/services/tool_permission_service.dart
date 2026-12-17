@@ -14,6 +14,10 @@ enum ToolApprovalDecision {
 
   /// Permanently auto-approve all tools in this risk category.
   alwaysAccept,
+
+  /// Switch session permissions to [PermissionMode.acceptEdits] so edits
+  /// strictly inside the active workspace are auto-approved.
+  acceptEditsInWorkspace,
 }
 
 /// Represents a paused tool call waiting for human confirmation.
@@ -33,69 +37,212 @@ class PendingToolApproval {
   });
 }
 
-/// Manages human-in-the-loop tool permissions across read, write, execute, and network categories.
+/// Manages human-in-the-loop tool permissions across read, write, delete,
+/// execute, and network categories, backed by [ToolPermissionPolicy].
 class ToolPermissionSettings with ChangeNotifier {
-  bool autoApproveRead;
-  bool autoApproveWrite;
-  bool autoApproveExecute;
-  bool autoApproveNetwork;
+  ToolPermissionPolicy _policy;
 
   ToolPermissionSettings({
-    this.autoApproveRead = true,
-    this.autoApproveWrite = false,
-    this.autoApproveExecute = false,
-    this.autoApproveNetwork = true,
-  });
+    PermissionMode? mode,
+    bool autoApproveRead = true,
+    bool autoApproveWrite = false,
+    bool autoApproveDelete = false,
+    bool autoApproveExecute = false,
+    bool autoApproveNetwork = true,
+  }) : _policy = ToolPermissionPolicy(
+          mode: mode ??
+              ((autoApproveWrite ||
+                      autoApproveExecute ||
+                      autoApproveDelete ||
+                      !autoApproveRead)
+                  ? PermissionMode.custom
+                  : PermissionMode.ask),
+          autoApproveRead: autoApproveRead,
+          autoApproveWrite: autoApproveWrite,
+          autoApproveDelete: autoApproveDelete,
+          autoApproveExecute: autoApproveExecute,
+          autoApproveNetwork: autoApproveNetwork,
+        );
 
-  /// Checks if a tool risk level is auto-approved under current settings.
-  bool isAutoApproved(ToolRiskLevel risk) {
-    return switch (risk) {
-      ToolRiskLevel.read => autoApproveRead,
-      ToolRiskLevel.write => autoApproveWrite,
-      ToolRiskLevel.execute => autoApproveExecute,
-      ToolRiskLevel.network => autoApproveNetwork,
-    };
+  /// Creates UI settings initialized from a pure-Dart [ToolPermissionPolicy].
+  ToolPermissionSettings.fromPolicy(ToolPermissionPolicy policy)
+      : _policy = policy;
+
+  /// Returns an immutable [ToolPermissionPolicy] snapshot of current settings.
+  ToolPermissionPolicy get policy => _policy;
+
+  /// Active permission mode (`ask`, `acceptEdits`, `fullAuto`, `custom`).
+  PermissionMode get mode => _policy.mode;
+  set mode(PermissionMode value) {
+    if (_policy.mode == value) return;
+    _policy = _policy.copyWith(mode: value);
+    notifyListeners();
   }
 
+  bool get autoApproveRead => _policy.autoApproveRead;
+  set autoApproveRead(bool value) {
+    if (_policy.autoApproveRead == value &&
+        _policy.mode == PermissionMode.custom) {
+      return;
+    }
+    _policy = _policy.copyWith(
+      mode: PermissionMode.custom,
+      autoApproveRead: value,
+    );
+    notifyListeners();
+  }
+
+  bool get autoApproveWrite => _policy.autoApproveWrite;
+  set autoApproveWrite(bool value) {
+    if (_policy.autoApproveWrite == value &&
+        _policy.mode == PermissionMode.custom) {
+      return;
+    }
+    _policy = _policy.copyWith(
+      mode: PermissionMode.custom,
+      autoApproveWrite: value,
+    );
+    notifyListeners();
+  }
+
+  bool get autoApproveDelete => _policy.autoApproveDelete;
+  set autoApproveDelete(bool value) {
+    final targetMode = _policy.mode == PermissionMode.fullAuto
+        ? PermissionMode.fullAuto
+        : PermissionMode.custom;
+    if (_policy.autoApproveDelete == value && _policy.mode == targetMode) {
+      return;
+    }
+    _policy = _policy.copyWith(
+      mode: targetMode,
+      autoApproveDelete: value,
+    );
+    notifyListeners();
+  }
+
+  bool get autoApproveExecute => _policy.autoApproveExecute;
+  set autoApproveExecute(bool value) {
+    if (_policy.autoApproveExecute == value &&
+        _policy.mode == PermissionMode.custom) {
+      return;
+    }
+    _policy = _policy.copyWith(
+      mode: PermissionMode.custom,
+      autoApproveExecute: value,
+    );
+    notifyListeners();
+  }
+
+  bool get autoApproveNetwork => _policy.autoApproveNetwork;
+  set autoApproveNetwork(bool value) {
+    if (_policy.autoApproveNetwork == value &&
+        _policy.mode == PermissionMode.custom) {
+      return;
+    }
+    _policy = _policy.copyWith(
+      mode: PermissionMode.custom,
+      autoApproveNetwork: value,
+    );
+    notifyListeners();
+  }
+
+  /// Evaluates whether [toolName] with [arguments] should auto-approve under
+  /// the active [policy] and [allowedProjectRoots].
+  bool shouldAutoApprove(
+    String toolName,
+    Map<String, dynamic> arguments, {
+    ToolRiskLevel? explicitRisk,
+    List<String> allowedProjectRoots = const [],
+  }) {
+    return _policy.shouldAutoApprove(
+      toolName,
+      arguments,
+      explicitRisk,
+      allowedProjectRoots: allowedProjectRoots,
+    );
+  }
+
+  /// Checks if a tool risk level is auto-approved at the category level.
+  bool isAutoApproved(ToolRiskLevel risk) => _policy.isCategoryAutoApproved(risk);
+
   /// Sets auto-approval status for a given risk level.
+  ///
+  /// Toggling individual flags switches [mode] to [PermissionMode.custom]
+  /// (except toggling `delete` while in [PermissionMode.fullAuto]).
   void setAutoApproved(ToolRiskLevel risk, bool value) {
     switch (risk) {
       case ToolRiskLevel.read:
-        autoApproveRead = value;
+        _policy = _policy.copyWith(
+          mode: PermissionMode.custom,
+          autoApproveRead: value,
+        );
         break;
       case ToolRiskLevel.write:
-        autoApproveWrite = value;
+        _policy = _policy.copyWith(
+          mode: PermissionMode.custom,
+          autoApproveWrite: value,
+        );
+        break;
+      case ToolRiskLevel.delete:
+        _policy = _policy.copyWith(
+          mode: _policy.mode == PermissionMode.fullAuto
+              ? PermissionMode.fullAuto
+              : PermissionMode.custom,
+          autoApproveDelete: value,
+        );
         break;
       case ToolRiskLevel.execute:
-        autoApproveExecute = value;
+        _policy = _policy.copyWith(
+          mode: PermissionMode.custom,
+          autoApproveExecute: value,
+        );
         break;
       case ToolRiskLevel.network:
-        autoApproveNetwork = value;
+        _policy = _policy.copyWith(
+          mode: PermissionMode.custom,
+          autoApproveNetwork: value,
+        );
         break;
     }
     notifyListeners();
   }
 
   void update({
+    PermissionMode? mode,
     bool? autoApproveRead,
     bool? autoApproveWrite,
+    bool? autoApproveDelete,
     bool? autoApproveExecute,
     bool? autoApproveNetwork,
   }) {
-    if (autoApproveRead != null) this.autoApproveRead = autoApproveRead;
-    if (autoApproveWrite != null) this.autoApproveWrite = autoApproveWrite;
-    if (autoApproveExecute != null) this.autoApproveExecute = autoApproveExecute;
-    if (autoApproveNetwork != null) this.autoApproveNetwork = autoApproveNetwork;
+    final PermissionMode nextMode;
+    if (mode != null) {
+      nextMode = mode;
+    } else if (autoApproveRead != null ||
+        autoApproveWrite != null ||
+        autoApproveExecute != null ||
+        autoApproveNetwork != null ||
+        (autoApproveDelete != null && _policy.mode != PermissionMode.fullAuto)) {
+      nextMode = PermissionMode.custom;
+    } else {
+      nextMode = _policy.mode;
+    }
+
+    _policy = _policy.copyWith(
+      mode: nextMode,
+      autoApproveRead: autoApproveRead,
+      autoApproveWrite: autoApproveWrite,
+      autoApproveDelete: autoApproveDelete,
+      autoApproveExecute: autoApproveExecute,
+      autoApproveNetwork: autoApproveNetwork,
+    );
     notifyListeners();
   }
 
   /// Reload permissions from disk.
   void reload([String? customPath]) {
     final loaded = ToolPermissionSettings.load(customPath);
-    autoApproveRead = loaded.autoApproveRead;
-    autoApproveWrite = loaded.autoApproveWrite;
-    autoApproveExecute = loaded.autoApproveExecute;
-    autoApproveNetwork = loaded.autoApproveNetwork;
+    _policy = loaded._policy;
     notifyListeners();
   }
 
@@ -113,7 +260,7 @@ class ToolPermissionSettings with ChangeNotifier {
     }
   }
 
-  /// Load permissions from YAML/JSON storage file.
+  /// Load permissions from YAML storage file via [ToolPermissionPolicy.fromYaml].
   static ToolPermissionSettings load([String? customPath]) {
     if (kIsWeb) return ToolPermissionSettings();
 
@@ -124,30 +271,8 @@ class ToolPermissionSettings with ChangeNotifier {
       if (raw == null) {
         return ToolPermissionSettings();
       }
-      // Simple parser for auto_approve_* fields
-      bool? readVal;
-      bool? writeVal;
-      bool? execVal;
-      bool? netVal;
-
-      for (final line in raw.split('\n')) {
-        final trimmed = line.trim();
-        if (trimmed.startsWith('auto_approve_read:')) {
-          readVal = trimmed.split(':').last.trim().toLowerCase() == 'true';
-        } else if (trimmed.startsWith('auto_approve_write:')) {
-          writeVal = trimmed.split(':').last.trim().toLowerCase() == 'true';
-        } else if (trimmed.startsWith('auto_approve_execute:')) {
-          execVal = trimmed.split(':').last.trim().toLowerCase() == 'true';
-        } else if (trimmed.startsWith('auto_approve_network:')) {
-          netVal = trimmed.split(':').last.trim().toLowerCase() == 'true';
-        }
-      }
-
-      return ToolPermissionSettings(
-        autoApproveRead: readVal ?? true,
-        autoApproveWrite: writeVal ?? false,
-        autoApproveExecute: execVal ?? false,
-        autoApproveNetwork: netVal ?? true,
+      return ToolPermissionSettings.fromPolicy(
+        ToolPermissionPolicy.fromYaml(raw),
       );
     } catch (_) {
       return ToolPermissionSettings();
@@ -162,61 +287,17 @@ class ToolPermissionSettings with ChangeNotifier {
       if (path.isEmpty) return;
       writeTextFileSync(
         path,
-        '''# TealKit Human-in-the-Loop Tool Permissions
-auto_approve_read: $autoApproveRead
-auto_approve_write: $autoApproveWrite
-auto_approve_execute: $autoApproveExecute
-auto_approve_network: $autoApproveNetwork
-''',
+        policy.toYaml(),
         createParent: true,
       );
     } catch (_) {}
   }
 
   /// Helper to deduce tool risk level from tool name and explicit risk.
-  static ToolRiskLevel inferRiskLevel(String toolName, [ToolRiskLevel? explicitRisk]) {
-    if (explicitRisk != null && explicitRisk != ToolRiskLevel.read) {
-      return explicitRisk;
-    }
-
-    final lower = toolName.toLowerCase();
-
-    // Execute risk
-    if (lower.contains('exec') ||
-        lower.contains('terminal') ||
-        lower.contains('shell') ||
-        lower.contains('bash') ||
-        lower.contains('powershell') ||
-        lower.contains('cmd') ||
-        lower.startsWith('run_') ||
-        lower == 'execute') {
-      return ToolRiskLevel.execute;
-    }
-
-    // Write risk
-    if (lower.contains('write') ||
-        lower.contains('replace') ||
-        lower.contains('create_dir') ||
-        lower.contains('delete') ||
-        lower.contains('remove') ||
-        lower.contains('move') ||
-        lower.contains('edit') ||
-        lower.contains('patch')) {
-      return ToolRiskLevel.write;
-    }
-
-    // Network risk
-    if (lower.contains('web_search') ||
-        lower.contains('search_web') ||
-        lower.contains('fetch_web') ||
-        lower.contains('read_url') ||
-        lower.contains('http') ||
-        lower.contains('crawl') ||
-        lower.contains('download')) {
-      return ToolRiskLevel.network;
-    }
-
-    // Explicit read if specified, otherwise default to read
-    return explicitRisk ?? ToolRiskLevel.read;
+  static ToolRiskLevel inferRiskLevel(
+    String toolName, [
+    ToolRiskLevel? explicitRisk,
+  ]) {
+    return ToolPermissionPolicy.inferRiskLevel(toolName, explicitRisk);
   }
 }

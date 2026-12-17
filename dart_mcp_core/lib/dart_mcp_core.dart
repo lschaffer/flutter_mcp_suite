@@ -19,6 +19,7 @@ export 'src/llm/llm_response.dart';
 export 'src/mcp/mcp_client.dart';
 export 'src/mcp/mcp_client_def.dart';
 export 'src/mcp/local_tools.dart';
+export 'src/mcp/tool_permission_policy.dart';
 export 'src/mcp/progressive_tools.dart';
 export 'src/mcp/local_mcp_client_stub.dart'
     if (dart.library.io) 'src/mcp/local_mcp_client.dart';

@@ -1,3 +1,14 @@
+## 1.5.34
+
+* **Flutter OAuth / OIDC Login UI & Token Store (`flutter_token_store.dart`, `sso_login_dialog.dart`, `llm_config_form.dart`, `llm_profiles_tab.dart`, `playground_controller.dart`)**:
+  * Added WASM-safe `AppTokenStore`, `FlutterAuthRegistry` (auto-wired to `LLMService.oauthService` & `PlaygroundController`), `SsoLoginDialog` (with `SteppedThinkingSpinner`, copyable device code, browser launch, and desktop PKCE / mobile-web device-code fallback), and `SSO` profile badge.
+  * Surfaced the `SSO Login` toggle in `LlmConfigForm` / `LlmProfilesTab` when an explicit `OAuthProviderConfig` is provided while keeping it hidden for default Anthropic, Gemini, and OpenAI API-key profiles.
+* **Refined Human-in-the-Loop & `Accept Edits in Workspace` (`tool_permission_service.dart`, `playground_controller.dart`, `pending_tool_approval_card.dart`)**:
+  * Refactored `ToolPermissionSettings` around `dart_mcp_core`'s pure-Dart `ToolPermissionPolicy` & `PermissionMode`, preserving legacy `permissions.yaml` compatibility.
+  * Added `PlaygroundController.allowedProjectRoots`, `ToolApprovalDecision.acceptEditsInWorkspace`, and `ToolRiskLevel.delete` (`DELETE` badge + `"Accept Edits in Workspace"` action button in `PendingToolApprovalCard`).
+* **Synchronized Suite Upgrade & Tests**:
+  * Upgraded `dart_mcp_core` (`^1.5.28`) and added `test/sso_login_dialog_test.dart` and `test/tool_permission_policy_ui_test.dart`.
+
 ## 1.5.33
 
 * **Synchronized Suite Upgrade**:

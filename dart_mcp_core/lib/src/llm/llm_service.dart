@@ -7,6 +7,7 @@ import 'package:anthropic_sdk_dart/anthropic_sdk_dart.dart' as anthropic;
 import 'package:ollama_dart/ollama_dart.dart' as ollama;
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
+import '../auth/auth.dart';
 import '../models/models.dart';
 import 'llm_response.dart';
 
@@ -40,6 +41,24 @@ class LLMService {
   ///
   /// When `null`, a standard [http.Client] is created.
   static http.Client Function()? httpClientFactory;
+
+  /// Pluggable [OAuthService] used to resolve and refresh OAuth SSO tokens
+  /// when [LlmConfig.authMethod] is not [AuthMethod.apiKey].
+  static OAuthService? oauthService;
+
+  static OAuthService _effectiveOAuthService() =>
+      oauthService ?? OAuthService(client: _createHttpClient());
+
+  static OAuthProviderConfig? _resolveOAuthProvider(LlmConfig config) {
+    if (config.authMethod == AuthMethod.apiKey) return null;
+    return config.resolvedOAuthProviderConfig;
+  }
+
+  static Future<String?> _resolveOAuthBearerToken(LlmConfig config) async {
+    final oauthProvider = _resolveOAuthProvider(config);
+    if (oauthProvider == null) return null;
+    return await _effectiveOAuthService().validAccessToken(oauthProvider);
+  }
 
   /// Base delay before retrying transient Gemini HTTP 503/429 responses.
   /// Can be overridden (e.g. `Duration.zero`) in unit tests.
@@ -93,21 +112,34 @@ class LLMService {
   static anthropic.AnthropicClient _getAnthropicClient(LlmConfig config) {
     final baseUrl = _normalizeAnthropicBaseUrl(config.baseUrl);
     final apiKey = config.apiKey.trim();
-    final cacheKey = 'anthropic_${apiKey}_${baseUrl}_${config.timeout.inSeconds}';
+    final oauthProvider = _resolveOAuthProvider(config);
+    final authCachePart =
+        '${config.authMethod.configKey}_${oauthProvider?.id ?? ''}';
+    final cacheKey =
+        'anthropic_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_$authCachePart';
     return _getOrCreateClient(
       key: cacheKey,
-      create: () => anthropic.AnthropicClient(
-        config: anthropic.AnthropicConfig(
-          baseUrl: baseUrl,
-          authProvider: anthropic.ApiKeyProvider(apiKey),
-          apiVersion: anthropic.AnthropicConfig.legacyApiVersion,
-          defaultHeaders: const {
-            'anthropic-dangerous-direct-browser-access': 'true',
-          },
-          timeout: config.timeout,
-        ),
-        httpClient: httpClientFactory?.call(),
-      ),
+      create: () {
+        final anthropic.AuthProvider authProvider = oauthProvider != null
+            ? _OAuthAnthropicAuthProvider(
+                providerConfig: oauthProvider,
+                serviceResolver: _effectiveOAuthService,
+                fallbackApiKey: apiKey,
+              )
+            : anthropic.ApiKeyProvider(apiKey);
+        return anthropic.AnthropicClient(
+          config: anthropic.AnthropicConfig(
+            baseUrl: baseUrl,
+            authProvider: authProvider,
+            apiVersion: anthropic.AnthropicConfig.legacyApiVersion,
+            defaultHeaders: const {
+              'anthropic-dangerous-direct-browser-access': 'true',
+            },
+            timeout: config.timeout,
+          ),
+          httpClient: httpClientFactory?.call(),
+        );
+      },
     );
   }
 
@@ -202,23 +234,35 @@ class LLMService {
     final baseUrl = _normalizeGeminiBaseUrl(config.baseUrl);
     final apiVersion = _resolveGeminiApiVersion(config.baseUrl);
     final apiKey = config.apiKey.trim();
+    final oauthProvider = _resolveOAuthProvider(config);
+    final authCachePart =
+        '${config.authMethod.configKey}_${oauthProvider?.id ?? ''}';
     final cacheKey =
-        'gemini_${apiKey}_${baseUrl}_${apiVersion.value}_${config.timeout.inSeconds}';
+        'gemini_${apiKey}_${baseUrl}_${apiVersion.value}_${config.timeout.inSeconds}_$authCachePart';
     return _getOrCreateClient(
       key: cacheKey,
-      create: () => gemini.GoogleAIClient(
-        config: gemini.GoogleAIConfig(
-          baseUrl: baseUrl,
-          apiMode: gemini.ApiMode.googleAI,
-          apiVersion: apiVersion,
-          authProvider: gemini.ApiKeyProvider(
-            apiKey,
-            placement: gemini.AuthPlacement.header,
+      create: () {
+        final gemini.AuthProvider authProvider = oauthProvider != null
+            ? _OAuthGeminiAuthProvider(
+                providerConfig: oauthProvider,
+                serviceResolver: _effectiveOAuthService,
+                fallbackApiKey: apiKey,
+              )
+            : gemini.ApiKeyProvider(
+                apiKey,
+                placement: gemini.AuthPlacement.header,
+              );
+        return gemini.GoogleAIClient(
+          config: gemini.GoogleAIConfig(
+            baseUrl: baseUrl,
+            apiMode: gemini.ApiMode.googleAI,
+            apiVersion: apiVersion,
+            authProvider: authProvider,
+            timeout: config.timeout,
           ),
-          timeout: config.timeout,
-        ),
-        httpClient: httpClientFactory?.call(),
-      ),
+          httpClient: httpClientFactory?.call(),
+        );
+      },
     );
   }
 
@@ -235,6 +279,7 @@ class LLMService {
     const requestTimeout = Duration(seconds: 10);
 
     try {
+      final oauthToken = await _resolveOAuthBearerToken(config);
       if (provider == LlmProvider.ollama) {
         final base = (baseUrl.isEmpty ? 'http://localhost:11434' : baseUrl)
             .replaceAll(RegExp(r'/+$'), '');
@@ -242,7 +287,10 @@ class LLMService {
         final url = Uri.parse('$tagsBase/tags');
         final headers = <String, String>{
           'Accept': 'application/json',
-          if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+          if (oauthToken != null && oauthToken.isNotEmpty)
+            'Authorization': 'Bearer $oauthToken'
+          else if (apiKey.isNotEmpty)
+            'Authorization': 'Bearer $apiKey',
         };
         final resp = await client
             .get(url, headers: headers)
@@ -264,7 +312,11 @@ class LLMService {
           'Accept': 'application/json',
           'anthropic-version': anthropic.AnthropicConfig.legacyApiVersion,
           'anthropic-dangerous-direct-browser-access': 'true',
-          if (apiKey.isNotEmpty) 'x-api-key': apiKey,
+          if (oauthToken != null && oauthToken.isNotEmpty) ...{
+            'Authorization': 'Bearer $oauthToken',
+            'anthropic-beta': 'oauth-2025-04-20',
+          } else if (apiKey.isNotEmpty)
+            'x-api-key': apiKey,
         };
         final resp = await client
             .get(url, headers: headers)
@@ -285,7 +337,10 @@ class LLMService {
         final url = Uri.parse('$base/${apiVersion.value}/models');
         final headers = <String, String>{
           'Accept': 'application/json',
-          if (apiKey.isNotEmpty) 'x-goog-api-key': apiKey,
+          if (oauthToken != null && oauthToken.isNotEmpty)
+            'Authorization': 'Bearer $oauthToken'
+          else if (apiKey.isNotEmpty)
+            'x-goog-api-key': apiKey,
         };
         final resp = await client
             .get(url, headers: headers)
@@ -317,7 +372,10 @@ class LLMService {
       final url = Uri.parse('$base/models');
       final headers = <String, String>{
         'Accept': 'application/json',
-        if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+        if (oauthToken != null && oauthToken.isNotEmpty)
+          'Authorization': 'Bearer $oauthToken'
+        else if (apiKey.isNotEmpty)
+          'Authorization': 'Bearer $apiKey',
       };
       final resp = await client
           .get(url, headers: headers)
@@ -1047,8 +1105,9 @@ class LLMService {
     final disableThinking =
         config.provider == LlmProvider.openaiCompatible &&
         _normalizedReasoningEffort(config)?.toLowerCase() == 'none';
+    final oauthProvider = _resolveOAuthProvider(config);
     final cacheKey =
-        '${config.provider.name}_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_dt=$disableThinking';
+        '${config.provider.name}_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_dt=${disableThinking}_${config.authMethod.configKey}_${oauthProvider?.id ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -1056,7 +1115,9 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(apiKey),
+          authProvider: oauthProvider != null
+              ? const _EmptyOpenAiAuthProvider()
+              : openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -1066,6 +1127,12 @@ class LLMService {
           timeout: config.timeout,
           customReasoningEffort: customEffort,
           disableThinking: disableThinking,
+          resolveAuthorizationHeader: oauthProvider != null
+              ? () => _effectiveOAuthService().authorizationHeader(
+                    oauthProvider,
+                    apiKey: apiKey,
+                  )
+              : null,
         ),
       ),
     );
@@ -1088,8 +1155,9 @@ class LLMService {
     final rawBase = config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final baseUrl = rawBase.isNotEmpty ? rawBase : 'https://api.mistral.ai/v1';
     final customEffort = _customOpenAiReasoningEffort(config);
+    final oauthProvider = _resolveOAuthProvider(config);
     final cacheKey =
-        'mistral_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        'mistral_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_${config.authMethod.configKey}_${oauthProvider?.id ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -1097,7 +1165,9 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(apiKey),
+          authProvider: oauthProvider != null
+              ? const _EmptyOpenAiAuthProvider()
+              : openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -1106,6 +1176,12 @@ class LLMService {
           _createHttpClient(),
           timeout: config.timeout,
           customReasoningEffort: customEffort,
+          resolveAuthorizationHeader: oauthProvider != null
+              ? () => _effectiveOAuthService().authorizationHeader(
+                    oauthProvider,
+                    apiKey: apiKey,
+                  )
+              : null,
         ),
       ),
     );
@@ -1134,8 +1210,9 @@ class LLMService {
     final disableThinking =
         config.provider == LlmProvider.openaiCompatible &&
         _normalizedReasoningEffort(config)?.toLowerCase() == 'none';
+    final oauthProvider = _resolveOAuthProvider(config);
     final cacheKey =
-        '${config.provider.name}_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_dt=$disableThinking';
+        '${config.provider.name}_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_dt=${disableThinking}_${config.authMethod.configKey}_${oauthProvider?.id ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -1143,7 +1220,9 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(apiKey),
+          authProvider: oauthProvider != null
+              ? const _EmptyOpenAiAuthProvider()
+              : openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -1153,6 +1232,12 @@ class LLMService {
           timeout: config.timeout,
           customReasoningEffort: customEffort,
           disableThinking: disableThinking,
+          resolveAuthorizationHeader: oauthProvider != null
+              ? () => _effectiveOAuthService().authorizationHeader(
+                    oauthProvider,
+                    apiKey: apiKey,
+                  )
+              : null,
         ),
       ),
     );
@@ -1175,8 +1260,9 @@ class LLMService {
     final rawBase = config.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final baseUrl = rawBase.isNotEmpty ? rawBase : 'https://api.mistral.ai/v1';
     final customEffort = _customOpenAiReasoningEffort(config);
+    final oauthProvider = _resolveOAuthProvider(config);
     final cacheKey =
-        'mistral_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}';
+        'mistral_${apiKey}_${baseUrl}_${config.timeout.inSeconds}_${customEffort ?? ''}_${config.authMethod.configKey}_${oauthProvider?.id ?? ''}';
     final connectTimeout = config.timeout < const Duration(seconds: 60)
         ? config.timeout
         : const Duration(seconds: 60);
@@ -1184,7 +1270,9 @@ class LLMService {
       key: cacheKey,
       create: () => openai.OpenAIClient(
         config: openai.OpenAIConfig(
-          authProvider: openai.ApiKeyProvider(apiKey),
+          authProvider: oauthProvider != null
+              ? const _EmptyOpenAiAuthProvider()
+              : openai.ApiKeyProvider(apiKey),
           baseUrl: baseUrl,
           timeout: config.timeout,
           connectTimeout: connectTimeout,
@@ -1193,6 +1281,12 @@ class LLMService {
           _createHttpClient(),
           timeout: config.timeout,
           customReasoningEffort: customEffort,
+          resolveAuthorizationHeader: oauthProvider != null
+              ? () => _effectiveOAuthService().authorizationHeader(
+                    oauthProvider,
+                    apiKey: apiKey,
+                  )
+              : null,
         ),
       ),
     );
@@ -3474,6 +3568,64 @@ class LLMService {
 ///   `usage.completion_tokens_details` (preventing FormatException/ParseException
 ///   in openai_dart's requireJsonInt for fields like cache_write_tokens).
 /// - Both non-streaming responses and SSE streams (text/event-stream).
+class _OAuthAnthropicAuthProvider implements anthropic.AuthProvider {
+  _OAuthAnthropicAuthProvider({
+    required this.providerConfig,
+    required this.serviceResolver,
+    required this.fallbackApiKey,
+  });
+
+  final OAuthProviderConfig providerConfig;
+  final OAuthService Function() serviceResolver;
+  final String fallbackApiKey;
+
+  @override
+  Future<anthropic.AuthCredentials> getCredentials() async {
+    final token = await serviceResolver().validAccessToken(providerConfig);
+    if (token != null && token.isNotEmpty) {
+      return anthropic.BearerTokenCredentials(token);
+    }
+    if (fallbackApiKey.isNotEmpty) {
+      return anthropic.ApiKeyCredentials(fallbackApiKey);
+    }
+    return const anthropic.NoAuthCredentials();
+  }
+}
+
+class _OAuthGeminiAuthProvider implements gemini.AuthProvider {
+  _OAuthGeminiAuthProvider({
+    required this.providerConfig,
+    required this.serviceResolver,
+    required this.fallbackApiKey,
+  });
+
+  final OAuthProviderConfig providerConfig;
+  final OAuthService Function() serviceResolver;
+  final String fallbackApiKey;
+
+  @override
+  Future<gemini.AuthCredentials> getCredentials() async {
+    final token = await serviceResolver().validAccessToken(providerConfig);
+    if (token != null && token.isNotEmpty) {
+      return gemini.BearerTokenCredentials(token);
+    }
+    if (fallbackApiKey.isNotEmpty) {
+      return gemini.ApiKeyCredentials(
+        fallbackApiKey,
+        placement: gemini.AuthPlacement.header,
+      );
+    }
+    return const gemini.NoAuthCredentials();
+  }
+}
+
+class _EmptyOpenAiAuthProvider implements openai.AuthProvider {
+  const _EmptyOpenAiAuthProvider();
+
+  @override
+  Map<String, String> getHeaders() => const {};
+}
+
 class _OpenAiCompatiblePatchClient extends http.BaseClient {
   _OpenAiCompatiblePatchClient(
     this._inner, {
@@ -3481,12 +3633,14 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
     this.timeout = const Duration(seconds: 180),
     this.customReasoningEffort,
     this.disableThinking = false,
+    this.resolveAuthorizationHeader,
   });
   final http.Client _inner;
   final bool isMistral;
   final Duration timeout;
   final String? customReasoningEffort;
   final bool disableThinking;
+  final Future<String?> Function()? resolveAuthorizationHeader;
 
   static bool _sanitizeUsage(Map<String, dynamic> decoded) {
     bool changed = false;
@@ -3816,6 +3970,16 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
       (key, _) => key.toLowerCase() == 'x-request-id',
     );
 
+    if (resolveAuthorizationHeader != null) {
+      final authHeader = await resolveAuthorizationHeader!();
+      if (authHeader != null && authHeader.isNotEmpty) {
+        requestToSend.headers.removeWhere(
+          (key, _) => key.toLowerCase() == 'authorization',
+        );
+        requestToSend.headers['Authorization'] = authHeader;
+      }
+    }
+
     final streamed = await _inner.send(requestToSend).timeout(timeout);
 
     if (!request.url.path.contains('chat/completions')) {
@@ -3929,5 +4093,6 @@ class _MistralPatchClient extends _OpenAiCompatiblePatchClient {
     super.inner, {
     super.timeout = const Duration(seconds: 180),
     super.customReasoningEffort,
+    super.resolveAuthorizationHeader,
   }) : super(isMistral: true);
 }

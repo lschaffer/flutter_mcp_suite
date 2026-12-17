@@ -63,6 +63,9 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
   bool _useNativeToolCall = true;
   bool _useSafeToolCall = false;
   bool _useStreaming = false;
+  AuthMethod _authMethod = AuthMethod.apiKey;
+  String? _oauthProviderId;
+  OAuthProviderConfig? _oauthConfig;
 
   // Global strategy panel state
   bool _isGlobalSettingsExpanded = false;
@@ -149,6 +152,9 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       _useNativeToolCall = true;
       _useSafeToolCall = false;
       _useStreaming = false;
+      _authMethod = AuthMethod.apiKey;
+      _oauthProviderId = null;
+      _oauthConfig = null;
     });
   }
 
@@ -180,6 +186,9 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       _useNativeToolCall = profile.useNativeToolCall;
       _useSafeToolCall = profile.useSafeToolCall;
       _useStreaming = profile.useStreaming;
+      _authMethod = profile.authMethod;
+      _oauthProviderId = profile.oauthProviderId;
+      _oauthConfig = profile.oauthConfig;
     });
   }
 
@@ -262,6 +271,9 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       useNativeToolCall: _useNativeToolCall,
       useSafeToolCall: _useSafeToolCall,
       useStreaming: _useStreaming,
+      authMethod: _authMethod,
+      oauthProviderId: _oauthProviderId,
+      oauthConfig: _oauthConfig,
     );
 
     await widget.controller.saveProfile(profile);
@@ -505,6 +517,31 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            if (profile.authMethod != AuthMethod.apiKey) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: primaryColor.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: primaryColor.withValues(alpha: 0.4),
+                                    width: 1,
+                                  ),
+                                ),
+                                child: Text(
+                                  'SSO',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    color: primaryColor,
+                                  ),
+                                ),
+                              ),
+                            ],
                             if (isActive) ...[
                               const SizedBox(width: 8),
                               Container(
@@ -927,17 +964,28 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
           ),
           const SizedBox(height: 14),
 
-          // Base LLM Config Form (Pic 3: Provider, Base URL, API Key, Model, Pricing, Fetch, Test)
+          // Base LLM Config Form (Pic 3: Provider, Base URL, API Key / SSO, Model, Pricing, Fetch, Test)
           LlmConfigForm(
             provider: _provider,
             onProviderChanged: (val) {
               setState(() {
                 _provider = val;
+                if (_oauthConfig == null) {
+                  _oauthProviderId = null;
+                  _authMethod = AuthMethod.apiKey;
+                }
               });
             },
             modelCtrl: _modelCtrl,
             apiKeyCtrl: _apiKeyCtrl,
             baseUrlCtrl: _baseUrlCtrl,
+            authMethod: _authMethod,
+            onAuthMethodChanged: (val) => setState(() => _authMethod = val),
+            oauthProviderId: _oauthProviderId,
+            onOAuthProviderIdChanged: (val) =>
+                setState(() => _oauthProviderId = val),
+            oauthConfig: _oauthConfig,
+            oauthService: widget.controller.oauthService,
           ),
           const SizedBox(height: 8),
 

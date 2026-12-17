@@ -1,19 +1,29 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
+import '../services/flutter_token_store.dart';
 import '../services/foundry/foundry_process.dart';
 import '../services/model_pricing_service.dart';
 import '../services/embedded_llm/embedded_llm_driver.dart';
 import 'embedded_llm/embedded_model_picker_widget.dart';
+import 'sso_login_dialog.dart';
 
 /// Reusable widget for base LLM configuration: Provider, Model (with autocomplete),
-/// API Key, Base URL, Fetch/Refresh Models button, and Test Connection button.
+/// Authentication (API Key or OAuth SSO), Base URL, Fetch/Refresh Models button,
+/// and Test Connection button.
 class LlmConfigForm extends StatefulWidget {
   final LlmProvider provider;
   final ValueChanged<LlmProvider> onProviderChanged;
   final TextEditingController modelCtrl;
   final TextEditingController apiKeyCtrl;
   final TextEditingController baseUrlCtrl;
+  final AuthMethod authMethod;
+  final ValueChanged<AuthMethod>? onAuthMethodChanged;
+  final String? oauthProviderId;
+  final ValueChanged<String?>? onOAuthProviderIdChanged;
+  final OAuthProviderConfig? oauthConfig;
+  final OAuthService? oauthService;
+  final Future<bool> Function(Uri uri)? onLaunchUrl;
 
   const LlmConfigForm({
     super.key,
@@ -22,6 +32,13 @@ class LlmConfigForm extends StatefulWidget {
     required this.modelCtrl,
     required this.apiKeyCtrl,
     required this.baseUrlCtrl,
+    this.authMethod = AuthMethod.apiKey,
+    this.onAuthMethodChanged,
+    this.oauthProviderId,
+    this.onOAuthProviderIdChanged,
+    this.oauthConfig,
+    this.oauthService,
+    this.onLaunchUrl,
   });
 
   /// Returns the default base endpoint URL for hosted providers with a fixed
@@ -67,6 +84,8 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
   bool _loadingPrice = false;
   final Map<String, ModelPriceInfo> _cachedPriceMap = {};
   final Set<String> _pendingPriceFetches = {};
+  StoredTokens? _ssoTokens;
+  bool _checkingSsoStatus = false;
 
   final Map<LlmProvider, List<String>> _defaultModels = const {
     LlmProvider.openai: [
@@ -129,6 +148,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
       }
     });
     _refreshCurrentPriceAsync();
+    if (widget.authMethod != AuthMethod.apiKey) {
+      _refreshSsoStatus();
+    }
     final trimmedUrl = widget.baseUrlCtrl.text.trim().toLowerCase();
     final isLocalUrl =
         trimmedUrl.contains('localhost') || trimmedUrl.contains('127.0.0.1');
@@ -165,6 +187,74 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
       widget.baseUrlCtrl.addListener(_onBaseUrlChanged);
       _refreshCurrentPriceAsync();
     }
+    if (widget.provider != oldWidget.provider ||
+        widget.authMethod != oldWidget.authMethod ||
+        widget.oauthProviderId != oldWidget.oauthProviderId ||
+        widget.oauthConfig != oldWidget.oauthConfig) {
+      _refreshSsoStatus();
+    }
+  }
+
+  OAuthProviderConfig? get _resolvedOAuthConfig =>
+      widget.oauthConfig ??
+      (widget.oauthProviderId != null
+          ? OAuthProviderConfig.presetFor(widget.oauthProviderId!)
+          : null);
+
+  Future<void> _refreshSsoStatus() async {
+    final cfg = _resolvedOAuthConfig;
+    if (widget.authMethod == AuthMethod.apiKey || cfg == null) {
+      if (_ssoTokens != null || _checkingSsoStatus) {
+        setState(() {
+          _ssoTokens = null;
+          _checkingSsoStatus = false;
+        });
+      }
+      return;
+    }
+    setState(() => _checkingSsoStatus = true);
+    try {
+      final service = widget.oauthService ?? FlutterAuthRegistry.oauthService;
+      final tokens = await service.getStoredTokens(cfg);
+      if (mounted && _resolvedOAuthConfig?.id == cfg.id) {
+        setState(() {
+          _ssoTokens = tokens;
+          _checkingSsoStatus = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _ssoTokens = null;
+          _checkingSsoStatus = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openSsoSignIn(OAuthProviderConfig cfg) async {
+    FlutterAuthRegistry.ensureInitialized();
+    final service = widget.oauthService ?? FlutterAuthRegistry.oauthService;
+    final tokens = await SsoLoginDialog.show(
+      context,
+      providerConfig: cfg,
+      authMethod: widget.authMethod,
+      oauthService: service,
+      onLaunchUrl: widget.onLaunchUrl,
+    );
+    if (!mounted) return;
+    if (tokens != null) {
+      setState(() => _ssoTokens = tokens);
+    } else {
+      await _refreshSsoStatus();
+    }
+  }
+
+  Future<void> _signOutSso(OAuthProviderConfig cfg) async {
+    final service = widget.oauthService ?? FlutterAuthRegistry.oauthService;
+    await service.logout(cfg);
+    if (!mounted) return;
+    setState(() => _ssoTokens = null);
   }
 
   void _onModelCtrlChanged() {
@@ -432,6 +522,13 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
     setState(() => _testingLlm = true);
 
     try {
+      if (widget.authMethod != AuthMethod.apiKey) {
+        if (widget.oauthService != null) {
+          LLMService.oauthService = widget.oauthService;
+        } else {
+          FlutterAuthRegistry.ensureInitialized();
+        }
+      }
       final testConfig = LlmConfig(
         provider: widget.provider,
         model: widget.modelCtrl.text.trim(),
@@ -439,6 +536,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
         baseUrl: widget.baseUrlCtrl.text.trim(),
         temperature: 0.2,
         maxTokens: 10,
+        authMethod: widget.authMethod,
+        oauthProviderId: widget.oauthProviderId ?? _resolvedOAuthConfig?.id,
+        oauthConfig: widget.oauthConfig,
       );
 
       final response = await LLMService.generate(
@@ -513,6 +613,15 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
       final apiKey = widget.apiKeyCtrl.text.trim();
       final List<String> list = [];
 
+      if (widget.authMethod != AuthMethod.apiKey) {
+        if (widget.oauthService != null) {
+          LLMService.oauthService = widget.oauthService;
+        } else {
+          FlutterAuthRegistry.ensureInitialized();
+        }
+      }
+      final effectiveOAuthProviderId =
+          widget.oauthProviderId ?? _resolvedOAuthConfig?.id;
       if (provider == LlmProvider.ollama) {
         list.addAll(
           await LLMService.fetchModels(
@@ -521,6 +630,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
               model: '',
               apiKey: apiKey,
               baseUrl: baseUrl,
+              authMethod: widget.authMethod,
+              oauthProviderId: effectiveOAuthProviderId,
+              oauthConfig: widget.oauthConfig,
             ),
           ),
         );
@@ -554,6 +666,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
                 model: '',
                 apiKey: apiKey,
                 baseUrl: resolvedBaseUrl,
+                authMethod: widget.authMethod,
+                oauthProviderId: effectiveOAuthProviderId,
+                oauthConfig: widget.oauthConfig,
               ),
             ),
           );
@@ -677,6 +792,12 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
               widget.baseUrlCtrl.text =
                   LlmConfigForm.defaultBaseUrlForProvider(val);
               widget.modelCtrl.clear();
+              if (widget.oauthConfig == null) {
+                widget.onOAuthProviderIdChanged?.call(null);
+                if (widget.authMethod != AuthMethod.apiKey) {
+                  widget.onAuthMethodChanged?.call(AuthMethod.apiKey);
+                }
+              }
               setState(() {
                 _fetchedModels = [];
                 _cachedPriceMap.clear();
@@ -707,17 +828,73 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
             const SizedBox(height: 12),
           ],
 
-          // API Key
-          TextFormField(
-            controller: widget.apiKeyCtrl,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'API Key',
-              border: OutlineInputBorder(),
-              isDense: true,
+          // Authentication Method Selector & Credentials
+          if (widget.onAuthMethodChanged != null &&
+              widget.provider != LlmProvider.ollama &&
+              (widget.oauthConfig != null ||
+                  widget.authMethod != AuthMethod.apiKey)) ...[
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Authentication',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('API Key'),
+                      selected: widget.authMethod == AuthMethod.apiKey,
+                      onSelected: (selected) {
+                        if (selected) {
+                          widget.onAuthMethodChanged!(AuthMethod.apiKey);
+                        }
+                      },
+                    ),
+                    ChoiceChip(
+                      label: const Text('SSO Login'),
+                      selected: widget.authMethod != AuthMethod.apiKey,
+                      onSelected: (selected) {
+                        if (selected) {
+                          final preset = widget.oauthConfig;
+                          if (preset != null) {
+                            widget.onOAuthProviderIdChanged?.call(preset.id);
+                          }
+                          widget.onAuthMethodChanged!(
+                            AuthMethod.oauthDeviceCode,
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 12),
+            const SizedBox(height: 12),
+          ],
+
+          if (widget.authMethod == AuthMethod.apiKey) ...[
+            // API Key
+            TextFormField(
+              controller: widget.apiKeyCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'API Key',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ] else ...[
+            _buildSsoAuthCard(context),
+            const SizedBox(height: 12),
+          ],
 
           // Model Selection: Always a Dropdown / Picker with Inline Reload
           Builder(
@@ -905,6 +1082,127 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildSsoAuthCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final cfg = _resolvedOAuthConfig;
+
+    if (cfg == null) {
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest.withValues(
+            alpha: 0.4,
+          ),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'No built-in SSO preset for ${widget.provider.displayName}. '
+                    'Switch back to API Key or pass a custom OAuthProviderConfig.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+            if (widget.onAuthMethodChanged != null) ...[
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => widget.onAuthMethodChanged!(AuthMethod.apiKey),
+                child: const Text('Switch to API Key'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final hasTokens = _ssoTokens != null;
+    final isExpired = _ssoTokens?.isExpired ?? false;
+    final isSignedIn = hasTokens && !isExpired;
+    final statusIcon = _checkingSsoStatus
+        ? Icons.hourglass_top
+        : (isSignedIn
+              ? Icons.verified_user
+              : (hasTokens
+                    ? Icons.warning_amber_rounded
+                    : Icons.lock_outline));
+    final statusColor = isSignedIn
+        ? Colors.green
+        : (hasTokens ? Colors.orange : theme.colorScheme.onSurfaceVariant);
+    final statusText = _checkingSsoStatus
+        ? 'Checking saved SSO session...'
+        : (isSignedIn
+              ? 'Signed in (${cfg.displayName})'
+              : (hasTokens
+                    ? 'Session expired (${cfg.displayName}) — sign in again'
+                    : 'Not signed in (${cfg.displayName})'));
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isSignedIn
+            ? Colors.green.withValues(alpha: 0.08)
+            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isSignedIn
+              ? Colors.green.withValues(alpha: 0.45)
+              : theme.colorScheme.outlineVariant,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(statusIcon, size: 18, color: statusColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  statusText,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: isSignedIn ? Colors.green.shade700 : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                onPressed: () => _openSsoSignIn(cfg),
+                icon: const Icon(Icons.login, size: 16),
+                label: Text(isSignedIn ? 'Re-authenticate' : 'Sign in with SSO'),
+              ),
+              if (hasTokens)
+                OutlinedButton.icon(
+                  onPressed: () => _signOutSso(cfg),
+                  icon: const Icon(Icons.logout, size: 16),
+                  label: const Text('Sign Out'),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

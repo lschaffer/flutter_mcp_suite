@@ -244,6 +244,8 @@ class _McpChatViewState extends State<McpChatView> {
             return PendingToolApprovalCard(
               approval: pendingApproval!,
               onDecision: widget.controller.respondToToolApproval,
+              showAcceptEditsInWorkspace:
+                  widget.controller.allowedProjectRoots.isNotEmpty,
             );
           }
         },

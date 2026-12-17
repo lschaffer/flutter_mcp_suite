@@ -2094,6 +2094,8 @@ class _McpPlaygroundState extends State<McpPlayground> {
           return PendingToolApprovalCard(
             approval: pendingApproval!,
             onDecision: _controller.respondToToolApproval,
+            showAcceptEditsInWorkspace:
+                _controller.allowedProjectRoots.isNotEmpty,
           );
         },
       );

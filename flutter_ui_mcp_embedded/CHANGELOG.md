@@ -1,3 +1,11 @@
+## 1.5.37
+
+* **Upgrade `llamadart` to `^0.31.0` & WebGPU Bridge Refresh**:
+  * Upgraded `llamadart` dependency constraint to `^0.31.0` (`llamadart-native v1.1.1-6`, WebGPU bridge `v0.1.104` with ~13% smaller Wasm cores & single-file JS-backed fallback when WebGPU is unavailable).
+  * Refreshed `example/web/index.html` and `example/web/webgpu_bridge/` to `v0.1.104` via `dart run llamadart:web_setup`, and bumped `examples/dart/embedded_example` to `llamadart: ^0.31.0`.
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.28`) and `flutter_ui_mcp_core` (`^1.5.34`).
+
 ## 1.5.36
 
 * **Synchronized Suite Upgrade**:

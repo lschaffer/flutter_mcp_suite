@@ -40,3 +40,6 @@ Future<void> openOrShareExportedFile({
   required Uint8List bytes,
   Rect? sharePositionOrigin,
 }) async {}
+
+/// Web/WASM targets have no filesystem directory for [FileTokenStore].
+Future<String?> resolveAppAuthDirectory() async => null;

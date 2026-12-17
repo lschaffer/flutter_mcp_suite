@@ -8,6 +8,9 @@ enum ToolRiskLevel {
   /// Modification of existing files or creating new ones (e.g. write_file, replace_text).
   write,
 
+  /// Destructive deletion of files or directories (e.g. fs_delete, fs_delete_file).
+  delete,
+
   /// Shell / subprocess command execution (e.g. terminal_exec, rm, dotnet).
   execute,
 

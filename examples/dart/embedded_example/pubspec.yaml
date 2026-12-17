@@ -9,7 +9,7 @@ environment:
 dependencies:
   dart_mcp_core:
     path: ../../../dart_mcp_core
-  llamadart: ^0.28.0
+  llamadart: ^0.31.0
   yaml: ^3.1.4
   http: ^1.7.0
   path: ^1.9.1

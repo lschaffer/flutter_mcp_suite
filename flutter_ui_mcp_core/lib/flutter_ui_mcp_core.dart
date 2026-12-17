@@ -53,10 +53,12 @@ export 'src/widgets/eval_benchmark_dialog.dart';
 export 'src/services/clipboard_content_service.dart';
 export 'src/services/model_pricing_service.dart';
 export 'src/services/document_export_service.dart';
+export 'src/services/flutter_token_store.dart';
 export 'src/services/tool_permission_service.dart';
 export 'src/widgets/pending_tool_approval_card.dart';
 export 'src/widgets/mcp_chat_input_bar.dart';
 export 'src/widgets/mcp_chat_view.dart';
+export 'src/widgets/sso_login_dialog.dart';
 export 'src/widgets/stepped_thinking_indicator.dart';
 export 'src/utils/mcp_dialog_helpers.dart';
 

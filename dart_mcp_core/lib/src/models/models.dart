@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
 import '../auth/auth_method.dart';
+import '../auth/oauth_provider_config.dart';
 
 // ═══════════════════════════════════════════════════════════════
 // 1. LLM Configuration Models
@@ -133,6 +134,10 @@ class LlmConfig {
   /// look up [OAuthProviderConfig] presets / stored tokens. Null for apiKey.
   final String? oauthProviderId;
 
+  /// Optional custom [OAuthProviderConfig] overriding built-in presets for
+  /// OAuth SSO profiles (e.g. generic OIDC endpoints or custom client ID).
+  final OAuthProviderConfig? oauthConfig;
+
   const LlmConfig({
     this.id,
     this.name,
@@ -161,6 +166,7 @@ class LlmConfig {
     this.useStreaming = false,
     this.authMethod = AuthMethod.apiKey,
     this.oauthProviderId,
+    this.oauthConfig,
   });
 
   /// Duration timeout for HTTP requests, defaulting to 3 minutes (180 seconds).
@@ -182,6 +188,13 @@ class LlmConfig {
   /// Alias for [maxToolIterations] (default 100, 0 = unlimited).
   int get maxToolCalls => maxToolIterations;
 
+  /// Resolves the effective [OAuthProviderConfig] for OAuth profiles using
+  /// explicit [oauthConfig] first, then [OAuthProviderConfig.presetFor] using
+  /// [oauthProviderId] or [provider.name].
+  OAuthProviderConfig? get resolvedOAuthProviderConfig =>
+      oauthConfig ??
+      OAuthProviderConfig.presetFor(oauthProviderId ?? provider.name);
+
   bool get isConfigured {
     if (provider == LlmProvider.none) return false;
     if (provider == LlmProvider.embedded) {
@@ -196,7 +209,8 @@ class LlmConfig {
     // resolves the actual header, so we treat the profile as configured here.
     if (authMethod == AuthMethod.oauthDeviceCode ||
         authMethod == AuthMethod.oauthAuthorizationCode) {
-      return oauthProviderId != null && oauthProviderId!.trim().isNotEmpty;
+      return (oauthConfig != null && oauthConfig!.tokenUrl.trim().isNotEmpty) ||
+          (oauthProviderId != null && oauthProviderId!.trim().isNotEmpty);
     }
     return apiKey.trim().isNotEmpty;
   }
@@ -239,6 +253,7 @@ class LlmConfig {
     bool? useStreaming,
     AuthMethod? authMethod,
     String? oauthProviderId,
+    OAuthProviderConfig? oauthConfig,
   }) {
     return LlmConfig(
       id: id ?? this.id,
@@ -271,6 +286,7 @@ class LlmConfig {
       useStreaming: useStreaming ?? this.useStreaming,
       authMethod: authMethod ?? this.authMethod,
       oauthProviderId: oauthProviderId ?? this.oauthProviderId,
+      oauthConfig: oauthConfig ?? this.oauthConfig,
     );
   }
 
@@ -307,6 +323,7 @@ class LlmConfig {
     'useStreaming': useStreaming,
     'authMethod': authMethod.configKey,
     if (oauthProviderId != null) 'oauthProviderId': oauthProviderId,
+    if (oauthConfig != null) 'oauthConfig': oauthConfig!.toJson(),
   };
 
   factory LlmConfig.fromJson(Map<String, dynamic> json) {
@@ -321,6 +338,7 @@ class LlmConfig {
         json['timeoutSeconds'] ??
         json['timeout_seconds'] ??
         json['timeout'];
+    final rawOAuthConfig = json['oauthConfig'] ?? json['oauth_config'];
 
     return LlmConfig(
       id: json['id'] as String?,
@@ -363,6 +381,11 @@ class LlmConfig {
       ),
       oauthProviderId:
           (json['oauthProviderId'] ?? json['oauth_provider_id']) as String?,
+      oauthConfig: rawOAuthConfig is Map
+          ? OAuthProviderConfig.fromJson(
+              Map<String, dynamic>.from(rawOAuthConfig),
+            )
+          : null,
     );
   }
 

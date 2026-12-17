@@ -1,3 +1,13 @@
+## 1.5.28
+
+- **Core OAuth 2.0 / OIDC Authentication Layer (`src/auth/`, `models.dart`, `llm_service.dart`)**:
+  - Added `AuthMethod`, `OAuthTokens`, `OAuthProviderConfig` (including `OAuthProviderConfig.genericOidc`), `AuthSession`, WASM-safe `FileTokenStore` / `InMemoryTokenStore`, `OAuthService` (RFC 8628 device-code polling & token refresh), and conditional `dart.library.io` PKCE loopback `AuthorizationCodeFlow`.
+  - Extended `LlmConfig` with `oauthConfig` / `resolvedOAuthProviderConfig` and wired `LLMService.oauthService` Bearer token injection & automatic refresh across Anthropic, Gemini, OpenAI / OpenAI-compatible clients, and `fetchModels`.
+- **Refined Human-in-the-Loop Policy & `ToolRiskLevel.delete` (`local_tools.dart`, `coding_tools.dart`, `tool_permission_policy.dart`)**:
+  - Added `ToolRiskLevel.delete` and updated `FsDeleteTool` (`fs_delete`) along with `*delete*` / `*remove*` / `*unlink*` risk inference while keeping `fs_write_file`, `fs_replace_text`, `fs_patch_file`, `fs_create_dir`, and `fs_move` as `ToolRiskLevel.write`.
+  - Added pure-Dart `PermissionMode` (`ask`, `acceptEdits`, `fullAuto`, `custom`) and `ToolPermissionPolicy` (`shouldAutoApprove`, `areTargetPathsWithinRoots`, YAML/JSON serialization with backward compatibility for legacy `permissions.yaml`).
+- **Unit Tests**: Added `test/tool_permission_policy_test.dart` and expanded `test/auth_test.dart`.
+
 ## 1.5.27
 
 - **Length Truncation & Reasoning Exhaustion Handling (`llm_response.dart`, `llm_service.dart`, `agents_engine.dart`)**:
