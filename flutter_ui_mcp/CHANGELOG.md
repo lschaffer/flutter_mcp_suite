@@ -1,3 +1,8 @@
+## 1.5.35
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.29`) and `flutter_ui_mcp_core` (`^1.5.35`) removing the legacy `hasDuplicateSignature` short-circuit in tool loops and deduplicating extracted `DocumentPart` chips with accurate size display in `ChatBubble`.
+
 ## 1.5.34
 
 * **Human-in-the-Loop Workspace Edits Pass-Through (`flutter_ui_mcp_widget.dart`)**:

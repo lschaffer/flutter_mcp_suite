@@ -495,10 +495,6 @@ class PlaygroundController extends ChangeNotifier {
   /// Hint message injected alongside the forced no-tools turn.
   String? _forcedNoToolHintNextTurn;
 
-  /// Tracks already-executed tool call signatures (`name|jsonArgs`) to
-  /// detect repeated calls (especially from small models).
-  final Set<String> _executedToolCallSignatures = {};
-
   /// Tracks already-executed tool call IDs.
   final Set<String> _executedToolCallIds = {};
   // ────────────────────────────────────────────────────────────────
@@ -2514,7 +2510,6 @@ class PlaygroundController extends ChangeNotifier {
         _toolIterationCount = 0;
         _forceNoToolCallsNextTurn = false;
         _forcedNoToolHintNextTurn = null;
-        _executedToolCallSignatures.clear();
         _executedToolCallIds.clear();
         final loopGuard = ToolLoopGuard();
 
@@ -3072,13 +3067,9 @@ class PlaygroundController extends ChangeNotifier {
               continue;
             }
 
-            final toolSignature = '${call.name}|${jsonEncode(call.arguments)}';
             final hasDuplicateId = _executedToolCallIds.contains(call.id);
-            final hasDuplicateSignature = _executedToolCallSignatures.contains(
-              toolSignature,
-            );
 
-            if (hasDuplicateId || hasDuplicateSignature) {
+            if (hasDuplicateId) {
               String previousResult = _messages
                   .lastWhere(
                     (m) => m.role == ChatRole.tool && m.toolName == call.name,
@@ -3101,9 +3092,8 @@ class PlaygroundController extends ChangeNotifier {
               }
 
               final loopCorrectionText =
-                  'The tool "${call.name}" was already successfully executed. '
-                  'Previous result: $previousResult\n\n'
-                  'Do NOT call this tool again. Generate the final response using this result.';
+                  'The tool "${call.name}" with call ID "${call.id}" was already executed. '
+                  'Previous result: $previousResult';
 
               final dupMsg = ChatMessage(
                 id: call.id,
@@ -3128,17 +3118,11 @@ class PlaygroundController extends ChangeNotifier {
               stepNewMsgs.add(dupMsg);
               notifyListeners();
 
-              _forceNoToolCallsNextTurn = true;
-              _forcedNoToolHintNextTurn =
-                  'The tool "${call.name}" has already been successfully executed with these parameters. '
-                  'Do NOT call this tool or any other tool again. Use the tool results in the history to write your final response now.';
-
               continueLoop = true;
               continue;
             }
 
             _executedToolCallIds.add(call.id);
-            _executedToolCallSignatures.add(toolSignature);
 
             final callMsg = ChatMessage(
               id: call.id,

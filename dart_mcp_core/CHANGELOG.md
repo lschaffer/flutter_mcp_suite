@@ -1,3 +1,10 @@
+## 1.5.29
+
+- **Remove Legacy `hasDuplicateSignature` Short-Circuit (`agents_engine.dart`)**:
+  - Removed the legacy single-repeat `executedSignatures` / `hasDuplicateSignature` check in `McpAgentEngine` that forced `forceNoToolCalls = true` and stripped `mcpTools` after a normal second read or test re-run.
+  - Preserved `hasDuplicateId` strictly for protocol duplicate tool-call IDs (returning the cached result without stripping tools) and relied on `ToolLoopGuard` (`LoopAction.block` at 4x consecutive repeats) or explicit `maxToolIterations > 0` limits.
+- **Unit Tests**: Expanded `test/tool_loop_guard_test.dart` covering re-reads before/after edits, 2 consecutive identical calls, and 4x `ToolLoopGuard` blocking.
+
 ## 1.5.28
 
 - **Core OAuth 2.0 / OIDC Authentication Layer (`src/auth/`, `models.dart`, `llm_service.dart`)**:

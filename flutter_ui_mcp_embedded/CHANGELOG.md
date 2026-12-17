@@ -1,3 +1,8 @@
+## 1.5.38
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.29`) and `flutter_ui_mcp_core` (`^1.5.35`) removing the legacy `hasDuplicateSignature` short-circuit in tool loops and deduplicating extracted `DocumentPart` chips with accurate size display in `ChatBubble`.
+
 ## 1.5.37
 
 * **Upgrade `llamadart` to `^0.31.0` & WebGPU Bridge Refresh**:

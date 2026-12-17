@@ -1,3 +1,13 @@
+## 1.5.35
+
+* **Remove Legacy `hasDuplicateSignature` Short-Circuit (`playground_controller.dart`)**:
+  * Removed `_executedToolCallSignatures` / `hasDuplicateSignature` from `PlaygroundController`, keeping `_executedToolCallIds` only for true protocol duplicate call IDs (without forcing `_forceNoToolCallsNextTurn`) and relying on `ToolLoopGuard` for consecutive infinite loop blocking.
+* **Deduplicate Extracted `DocumentPart` Chips & Fix `0 KB` Size Display (`chat_bubble.dart`)**:
+  * Deduplicated `DocumentPart` entries against `attachments` by case-insensitive filename in `ChatBubble._buildParts` so attached PDFs/DOCs render only a single attachment chip with their true byte size.
+  * Updated `_buildDocumentPartChip` to display UTF-8 / character size (`~N KB` or `N chars`) for standalone text-only `DocumentPart` items (`bytes == null`) instead of `0 KB`.
+* **Synchronized Suite Upgrade & Tests**:
+  * Upgraded `dart_mcp_core` (`^1.5.29`) and added `test/todo_26_28_test.dart`.
+
 ## 1.5.34
 
 * **Flutter OAuth / OIDC Login UI & Token Store (`flutter_token_store.dart`, `sso_login_dialog.dart`, `llm_config_form.dart`, `llm_profiles_tab.dart`, `playground_controller.dart`)**:

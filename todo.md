@@ -615,10 +615,10 @@ Both `McpAgentEngine` and `PlaygroundController` still contain a legacy single-d
   2. Smart models report *"tool budget exhausted mid-inspection"* even when `maxToolIterations` is `0` (unlimited).
 
 ### Required Fixes
-- [ ] **Remove `hasDuplicateSignature` short-circuit (`agents_engine.dart` & `playground_controller.dart`):**
+- [x] **Remove `hasDuplicateSignature` short-circuit (`agents_engine.dart` & `playground_controller.dart`):**
   - Keep `hasDuplicateId` (only for true protocol duplicate tool-call IDs) and rely on `ToolLoopGuard` (already running immediately above) to detect genuine consecutive infinite loops without blocking legitimate re-reads or re-runs.
   - Ensure `forceNoToolCalls` is only triggered by `LoopAction.block` (true consecutive loop) or an explicit `maxToolIterations > 0` cap — never on a single repeated read/check.
-- [ ] **Unit Tests:**
+- [x] **Unit Tests:**
   - Verify calling `fs_read_file({"path": "tasks.md"})` twice in a step (e.g. before and after an edit, or after another tool call) succeeds without triggering `forceNoToolCalls` or stripping `mcpTools`.
   - Verify `ToolLoopGuard` still blocks true consecutive infinite loops (`>= maxConsecutiveRepeats`).
 
@@ -644,3 +644,23 @@ Both `McpAgentEngine` and `PlaygroundController` still contain a legacy single-d
 - [x] Add `PermissionMode` and `ToolPermissionPolicy` (`shouldAutoApprove`, YAML/JSON serialization, backward-compatible defaults) in `dart_mcp_core`.
 - [x] Update `flutter_ui_mcp_core`'s `ToolPermissionSettings` & `PlaygroundController` (`L2671`, `L3102`) to delegate to `ToolPermissionPolicy` with the active workspace root(s) and add `ToolApprovalDecision.acceptEditsInWorkspace` to the approval card.
 - [x] Unit tests: `acceptEdits` auto-approves `fs_write_file` / `fs_replace_text` inside `allowedProjectRoots`, rejects/prompts on `../escape` path traversal, prompts on `fs_delete_file` and `terminal_exec`, and preserves backward compatibility with existing `permissions.yaml`.
+
+
+---
+
+## 28. `flutter_ui_mcp_core` — Deduplicate Extracted `DocumentPart` Chip & Fix `0 KB` Size Display in `ChatBubble`
+
+**File:** `flutter_ui_mcp_core/lib/src/widgets/chat_bubble.dart` (`_buildParts` `L1868-L1890`, `_buildDocumentPartChip` `L1950-L1988`)
+
+### Root Cause Observed
+When `PlaygroundController.attachmentTextExtractor` extracts text from an attached PDF/DOCX (`playground_controller.dart:2454`), it creates a text-only `DocumentPart(fileName: att.name, mimeType: att.mimeType, textContent: extracted)` (`bytes: null`) alongside the original `MessageAttachment` on `userMsg`:
+1. In `chat_bubble.dart` (`_buildParts`, `L1880-L1889`), `ImagePart` is deduplicated against `msg.attachments`, **but `DocumentPart` is not deduplicated** — so the user message bubble renders **two chips** for the same PDF: `📎 file.pdf 12 KB` and `📄 file.pdf 0 KB`.
+2. In `_buildDocumentPartChip` (`L1982`), size is computed solely from `part.bytes?.length ?? 0`, which displays misleading **`0 KB`** for any text-only `DocumentPart` (`bytes == null`, `textContent != null`).
+
+### Required Fixes
+- [x] **Deduplicate `DocumentPart` against `attachments` in `_buildParts` (`chat_bubble.dart`):**
+  - Build `attNames = attachments?.map((a) => a.name.toLowerCase()).toSet() ?? <String>{}` and skip rendering a `DocumentPart` when `attNames.contains(p.fileName.toLowerCase())` (the attachment chip already renders the file name and real size).
+- [x] **Show text length fallback in `_buildDocumentPartChip` (`chat_bubble.dart`):**
+  - When rendering standalone `DocumentPart` chips with `part.bytes == null` and non-empty `part.textContent`, display the UTF-8 / character size (e.g. `~N KB` or `N chars`) instead of `0 KB`.
+- [x] **Widget Test:**
+  - Verify a `ChatMessage` carrying both `MessageAttachment(name: 'doc.pdf', sizeBytes: 12000)` and extracted `DocumentPart(fileName: 'doc.pdf', textContent: '...')` renders only a single chip with `12 KB` (no duplicate `0 KB` chip).

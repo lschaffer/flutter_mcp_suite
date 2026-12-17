@@ -1876,6 +1876,11 @@ class ChatBubble extends StatelessWidget {
             .map((a) => a.bytes!.length)
             .toSet() ??
         <int>{};
+    final attNames = attachments
+            ?.map((a) => a.name.trim().toLowerCase())
+            .where((n) => n.isNotEmpty)
+            .toSet() ??
+        <String>{};
 
     final nonTextParts = parts.where((p) {
       if (p is TextPart) return false;
@@ -1884,6 +1889,10 @@ class ChatBubble extends StatelessWidget {
         if (imgBytes != null && attByteLengths.contains(imgBytes.length)) {
           return false;
         }
+      }
+      if (p is DocumentPart &&
+          attNames.contains(p.fileName.trim().toLowerCase())) {
+        return false;
       }
       return true;
     }).toList();
@@ -1952,6 +1961,22 @@ class ChatBubble extends StatelessWidget {
     DocumentPart part,
     ThemeData theme,
   ) {
+    final rawBytes = part.bytes;
+    final textContent = part.textContent;
+    final String sizeLabel;
+    if (rawBytes != null && rawBytes.isNotEmpty) {
+      sizeLabel = '${(rawBytes.length / 1024).toStringAsFixed(0)} KB';
+    } else if (textContent != null && textContent.isNotEmpty) {
+      final utf8Len = utf8.encode(textContent).length;
+      if (utf8Len >= 1024) {
+        sizeLabel = '~${(utf8Len / 1024).toStringAsFixed(0)} KB';
+      } else {
+        sizeLabel = '${textContent.length} chars';
+      }
+    } else {
+      sizeLabel = '0 KB';
+    }
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
@@ -1979,7 +2004,7 @@ class ChatBubble extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(
-            '${((part.bytes?.length ?? 0) / 1024).toStringAsFixed(0)} KB',
+            sizeLabel,
             style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
           ),
         ],

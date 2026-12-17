@@ -1309,7 +1309,6 @@ class McpAgentEngine {
         String? forcedNoToolHint;
         bool retriedLengthTruncation = false;
         String? transientLengthNudge;
-        final executedSignatures = <String>{};
         final executedIds = <String>{};
         final loopGuard = ToolLoopGuard();
 
@@ -1667,13 +1666,9 @@ class McpAgentEngine {
               continue;
             }
 
-            final signature = '${call.name}|${jsonEncode(call.arguments)}';
             final hasDuplicateId = executedIds.contains(call.id);
-            final hasDuplicateSignature = executedSignatures.contains(
-              signature,
-            );
 
-            if (hasDuplicateId || hasDuplicateSignature) {
+            if (hasDuplicateId) {
               String previousResult = messages
                   .lastWhere(
                     (m) => m.role == ChatRole.tool && m.toolName == call.name,
@@ -1696,9 +1691,8 @@ class McpAgentEngine {
               }
 
               final loopCorrectionText =
-                  'The tool "${call.name}" was already executed. '
-                  'Previous result: $previousResult\n\n'
-                  'Do NOT call this tool again. Generate the final response.';
+                  'The tool "${call.name}" with call ID "${call.id}" was already executed. '
+                  'Previous result: $previousResult';
 
               final dupMsg = ChatMessage(
                 id: call.id,
@@ -1722,16 +1716,11 @@ class McpAgentEngine {
               messages.add(dupMsg);
               stepNewMsgs.add(dupMsg);
 
-              forceNoToolCalls = true;
-              forcedNoToolHint =
-                  'The tool "${call.name}" has already been executed. '
-                  'Do NOT call any tool again. Write your final response now.';
               continueLoop = true;
               continue;
             }
 
             executedIds.add(call.id);
-            executedSignatures.add(signature);
 
             // If the model produced reasoning/speech text together with the tool call,
             // preserve it in message history so models (like DeepSeek) don't repeat it.
