@@ -685,21 +685,71 @@ When running large-context prompts (e.g. 25K–45K tokens with 20+ tools) agains
 - In `flutter_ui_mcp_core/lib/playground_controller.dart` (lines 2962–2983), the streaming loop reads `chunk.textDelta` and `chunk.isDone` but **ignores `chunk.statusMessage`**, and `chat_bubble.dart` (lines 208–215) renders only `SteppedTypingIndicator()` with no status text until `message.content` becomes non-empty.
 
 ### Required Changes (see [`todo_src.md`](todo_src.md))
-- [ ] **1. Forward Hypura progress lines in `dart_mcp_core` (`llm_service.dart` lines 1402–1432):**
+- [x] **1. Forward Hypura progress lines in `dart_mcp_core` (`llm_service.dart` lines 1402–1432):**
   - When `choice.delta.hasReasoningContent` is true, read `final reasoningText = choice.delta.reasoningContent?.trim() ?? '';` and check `isHypuraStatus = reasoningText.startsWith('[Hypura]')`.
   - Only set `sawReasoningContent = true` when `!isHypuraStatus` so server prefill progress does not falsely trigger `hadReasoning` truncation warnings.
   - When `isHypuraStatus`, yield `LLMStreamChunk(textDelta: '', statusMessage: reasoningText.replaceFirst('[Hypura] ', ''))` immediately (resetting `lastHeartbeatAt = DateTime.now()`), keeping the existing throttled `'Model reasoning...'` fallback for normal model thinking tokens.
   - Note: `agents_engine.dart` already logs and emits `AgentLogEvent(chunk.statusMessage!)`, so agent runs will automatically surface live prefill status.
   - Optional enhancement: parse `hypura_status` inside `_OpenAiCompatiblePatchClient._patchSseLine` if structured progress bar telemetry (`percent`, `processed_tokens`, `total_tokens`, `eta_secs`) is needed on `LLMStreamChunk`.
-- [ ] **2. Track `streamingStatus` in `PlaygroundController` (`playground_controller.dart` lines 2945–2987):**
+- [x] **2. Track `streamingStatus` in `PlaygroundController` (`playground_controller.dart` lines 2945–2987):**
   - Add `String? _streamingStatus;` and public getter `String? get streamingStatus => _streamingStatus;`.
   - Inside `await for (final chunk in LLMService.generateStream(...))`:
     - If `chunk.statusMessage != null && chunk.statusMessage!.isNotEmpty`: set `_streamingStatus = chunk.statusMessage;` and call `_notifyStreamingListeners();`.
     - When `chunk.textDelta.isNotEmpty`: clear `_streamingStatus = null;` before writing `textDelta`.
   - In the `finally` block: clear `_streamingStatus = null;`.
-- [ ] **3. Render live `streamingStatus` in `ChatBubble` (`chat_bubble.dart` lines 208–215) & `AgentInspector` (`agent_inspector.dart` line 314):**
+- [x] **3. Render live `streamingStatus` in `ChatBubble` (`chat_bubble.dart` lines 208–215) & `AgentInspector` (`agent_inspector.dart` line 314):**
   - When `showTypingIndicator` is true (`isActive && !isUser && message.content.isEmpty`), render `controller?.streamingStatus` in a muted monospace `Text` widget next to `SteppedTypingIndicator()` (inside a `Row` with `Flexible`).
   - Optionally show `widget.controller.streamingStatus ?? 'Processing'` in `agent_inspector.dart` line 314.
-- [ ] **4. Unit Tests (`dart_mcp_core/test/` & `flutter_ui_mcp_core/test/`):**
+- [x] **4. Unit Tests (`dart_mcp_core/test/` & `flutter_ui_mcp_core/test/`):**
   - Verify `[Hypura] Prefill: ...` in `delta.reasoning_content` yields `LLMStreamChunk.statusMessage` without polluting `textDelta` or final `LLMResponse.text`.
   - Verify `PlaygroundController.streamingStatus` updates during prefill chunks and clears once `textDelta` arrives or streaming finishes.
+
+---
+
+## 30. `dart_mcp_core` & `flutter_ui_mcp_core` — Local Claude Code CLI Provider & Dedicated Engine (Desktop-Only)
+
+**Reference Implementations:** `../mobile_ai_agent/docs/claude_code_engine_plan.md`, `../mobile_ai_agent/cli.vscode/src/claudeCodeBackend.ts`, `../mobile_ai_agent/cli.vs/Services/ClaudeCodeBackend.cs`
+
+### Architecture & Naming Decision
+- **Provider enum value**: Add `LlmProvider.claudeCode` (`configKey: 'claude_code'`, `displayName: 'Claude Code (Local CLI)'`) so it plugs cleanly into existing LLM profiles, persistence, and dropdown switching.
+- **Dedicated service (NOT HTTP `LLMService.generate`)**: Implement a dedicated `ClaudeCodeService` communicating over stdin/stdout NDJSON (`claude -p --input-format stream-json --output-format stream-json --include-partial-messages --verbose`), because the local `claude` CLI is an autonomous agent engine with its own tool loop, session resume (`--resume <session_id>`), permission control handshake (`control_request` / `control_response`), and local auth (`claude login` — zero credentials stored by our app).
+- **Desktop-only & WASM-safe**: Isolate `dart:io` `Process.start` behind conditional `if (dart.library.io)` exports (`claude_code_service_io.dart` / `claude_code_service_stub.dart`) and hide `LlmProvider.claudeCode` from the provider selector on Web, Android, and iOS.
+
+### Phase 30.1 — `dart_mcp_core` Protocol & Subprocess Service
+- [x] Add `LlmProvider.claudeCode` to `dart_mcp_core/lib/src/models/models.dart` and optional persistence fields on `LlmConfig` (`claudeCliPath`, `claudePermissionMode` [`default` | `acceptEdits` | `plan` | `auto`], `claudeAdditionalDirs` [`List<String>` for `--add-dir`], `shareTealKitMcp` — reusing `reasoningEffort` for `--effort` and `model` for `--model`).
+- [x] Create pure-Dart `dart_mcp_core/lib/src/claude_code/claude_code_protocol.dart` (zero `dart:io`):
+  - `ClaudeModelOption`, `ClaudeRateLimitWindow`, `ClaudeRateLimitInfo` (`fiveHour` & `sevenDay` utilization + `resetsAt`), `ClaudeParserState`, `FALLBACK_CLAUDE_MODELS`, `normalizeClaudeModels(...)`, `encodeClaudeProjectSlug(...)`, `buildClaudeMcpConfigObject(...)`.
+  - Pure-Dart helper for parsing/updating `.claude/settings.local.json` `permissions` (`allow`, `ask`, `deny` arrays while preserving unrelated JSON keys), invoked via WASM-safe `platform_io` file helpers on desktop.
+  - Defensive `translateClaudeStreamObject(...)` handling `system/init`, `control_response` (`models` / `supported_models` / `account.tokenSource`), `stream_event` (`text_delta`, `thinking_delta`, `content_block_start`), `assistant` (`tool_use`), `user` (`tool_result`), `control_request` (`can_use_tool`), `result` (usage + `total_cost_usd`), and `rate_limit_event`, safely ignoring unknown future event types/subtypes.
+- [x] Create conditional `ClaudeCodeService` (`claude_code_service.dart`, `claude_code_service_io.dart`, `claude_code_service_stub.dart`) and export via `dart_mcp_core.dart`:
+  - Binary auto-detection (`~/.local/bin/claude.exe`, `%APPDATA%\npm\claude.cmd`, `%LOCALAPPDATA%\Programs\claude\claude.exe`, `~/.claude/local/claude`, `PATH`, plus Windows Git Bash detection for `CLAUDE_CODE_GIT_BASH_PATH`).
+  - `--version` probe and `control_request` `{"subtype":"initialize"}` handshake to query live account models, `supportsEffort`, `supportedEffortLevels`, and auth status before the first prompt.
+  - Expose live `ClaudeRateLimitInfo`, `toolsCount`, `activeModel`, `loggedIn`, and `version`.
+  - `sendPrompt(text, {images, contextFiles})`, `respondPermission(requestId, approved, {always})`, `--resume <session_id>`, `--effort` + `CLAUDE_CODE_EFFORT_LEVEL`, `--add-dir`, optional `--mcp-config <temp.json>`, `cancel()`, `clearSession()`, and `dispose()`.
+
+### Phase 30.2 — `flutter_ui_mcp_core` Controller Routing, Dedicated Settings & Inspector UI
+- [x] Route `PlaygroundController.sendMessage(...)` / `cancelGeneration()` / `clearChat()` to `ClaudeCodeService` when `activeLlmConfig.provider == LlmProvider.claudeCode` (bypassing `LLMService` completely):
+  - Map `text_delta` → live streaming chat bubble, `thinking_delta` → `streamingStatus`, `tool_use` / `tool_result` → tool call/result bubbles & inspector logs, `can_use_tool` → existing `PendingToolApprovalCard` + `respondPermission(...)`, `result` → usage/cost & retained `sessionId`, `rate_limit_event` → live `claudeRateLimitInfo` getter.
+  - Expose `claudeActiveModel`, `claudeToolsCount`, `claudeLoggedIn`, `claudeVersion`, and `.claude/settings.local.json` rule load/save helpers (backed by WASM-safe `platform_io`).
+  - Keep session state independent when switching between standard LLM profiles and Claude Code.
+- [x] Hide `LlmProvider.claudeCode` from `LlmConfigForm` / `LlmProfilesTab` dropdown on Web, Android, and iOS (`!kIsWeb && desktop platforms`).
+- [x] Create dedicated `ClaudeCodeConfigPanel` (matching `cli.vs` / `cli.vscode` Settings) shown in `LlmConfigForm` / `LlmProfilesTab` whenever `LlmProvider.claudeCode` is selected:
+  - **Hide incompatible controls**: Base URL, API Key, SSO Login, Temperature, Top-K/P, Max Tokens, Repeat Penalty, Seed, Streaming, Native Tool Call, and Global Tool Rules/Strategy.
+  - **Card 1 — `Claude Code CLI Settings`**:
+    - `Claude CLI Executable Path (optional)` (`Auto-detect 'claude' on PATH`, detected version & auth status, Refresh/Test button, non-blocking install & `claude auth login` guidance when missing).
+    - Dynamically populated **Model** dropdown (from `initialize` handshake, e.g. `Default (recommended) (...)`, with fallback presets) + Refresh button.
+    - **Permission Mode (`--permission-mode`)** dropdown (`default`, `acceptEdits`, `plan`, `auto`).
+    - **Default Reasoning Effort (`--effort`)** dropdown (`Model Default`, `low`, `medium`, `high`, `xhigh`, `max` — filtered by `supportedEffortLevels` and disabled/hidden when `supportsEffort == false`, e.g. Haiku).
+    - **Additional Allowed Directories (`--add-dir`, one per line)** multiline input.
+    - Optional **Share MCP Servers (`--mcp-config`)** toggle.
+    - Quick action buttons: `/compact Context`, open/create `CLAUDE.md`, open/create `.claude/settings.local.json`.
+  - **Card 2 — `Permission Rules (.claude/settings.local.json)`**:
+    - Rule type selector (`Allow` / `Ask` / `Deny`), pattern input (`e.g. Bash(dotnet test:*) or Read(//c/projects/**)`), `+ Add`, Refresh button, and removable rule chips (`ALLOW` / `ASK` / `DENY`).
+- [x] Update `AgentInspector` (`agent_inspector.dart`) for `LlmProvider.claudeCode` mode to show **only Claude Code usage statistics & session status** (hiding the API per-1M-token pricing banner & static API context-window bar):
+  - **`Claude Usage Limits (Pro / Max)`** card with **5-Hour Session Window** (`%` + progress bar + `Resets at <time>`) and **Weekly Limit (7 Days)** (`%` + progress bar + `Resets <day/time>`), fed live from `rate_limit_event`.
+  - Compact Claude telemetry header/cards: active model, status (`Working...` / `Idle`), session token count (`N tok`), active tool count (`N tools`), and live execution logs.
+
+### Phase 30.3 — Tests & Verification
+- [x] Pure-Dart unit tests in `dart_mcp_core/test/claude_code_protocol_test.dart` covering NDJSON event translation (`rate_limit_event`, `control_response`, etc.), malformed/unknown event resilience, model normalization, effort capabilities, `buildClaudeMcpConfigObject`, and `.claude/settings.local.json` rule JSON round-trip.
+- [x] Widget & controller tests in `flutter_ui_mcp_core/test/claude_code_ui_test.dart` verifying desktop-only dropdown visibility, `ClaudeCodeConfigPanel` field hiding & `.claude/settings.local.json` add/remove UI, dynamic model/effort switching, `AgentInspector` Claude mode (5h/7d usage limits shown, API pricing card hidden), and mocked streaming + permission bridge in `PlaygroundController`.
+- [x] Sequential `dart analyze` / `dart test` / `flutter analyze` / `flutter test` and WASM-safety import check (no unconditional `dart:io` imports).

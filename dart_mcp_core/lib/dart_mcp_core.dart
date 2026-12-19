@@ -46,6 +46,9 @@ export 'src/tools/coding_tools_stub.dart'
     if (dart.library.io) 'src/tools/coding_tools.dart';
 export 'src/tools/generate_image_tool.dart';
 
+// Local Claude Code CLI Engine (Desktop-only IO + WASM stub)
+export 'src/claude_code/claude_code_service.dart';
+
 // Evaluation Harness
 export 'src/eval/eval_task.dart';
 export 'src/eval/eval_grader.dart';

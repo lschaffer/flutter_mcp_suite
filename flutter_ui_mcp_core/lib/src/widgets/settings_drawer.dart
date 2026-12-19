@@ -110,7 +110,13 @@ class _SettingsPanelState extends State<SettingsPanel> {
   void _loadLlmValues() {
     final config = widget.controller.llmConfig;
     var provider = config.provider;
+    final isDesktop = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.linux);
     if (provider == LlmProvider.embedded && !EmbeddedLlmRegistry.isAvailable) {
+      provider = LlmProvider.none;
+    } else if (provider == LlmProvider.claudeCode && !isDesktop) {
       provider = LlmProvider.none;
     }
     _selectedProvider = provider;

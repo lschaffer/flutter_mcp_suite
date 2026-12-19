@@ -2045,7 +2045,6 @@ class _A2uiMcpPlaygroundState extends State<A2uiMcpPlayground> {
       return const Center(child: CircularProgressIndicator());
     }
 
-    final isGenerating = _a2uiController!.isGenerating;
     final bgDecoration =
         widget.chatBackgroundDecoration ?? _controller.chatBackgroundDecoration;
     final showEmpty =
@@ -2083,33 +2082,45 @@ class _A2uiMcpPlaygroundState extends State<A2uiMcpPlayground> {
             ),
           ),
         ),
-        if (isGenerating)
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              vertical: 8.0,
-              horizontal: 16.0,
-            ),
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'A2UI Agent is generating interactive widgets and tool calls...',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: Colors.grey,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
+        AnimatedBuilder(
+          animation: _a2uiController!,
+          builder: (context, _) {
+            if (!_a2uiController!.isGenerating) {
+              return const SizedBox.shrink();
+            }
+            final liveStatus = _a2uiController!.streamingStatus;
+            final hasLiveStatus = liveStatus != null && liveStatus.isNotEmpty;
+            return Padding(
+              padding: const EdgeInsets.symmetric(
+                vertical: 8.0,
+                horizontal: 16.0,
+              ),
+              child: Row(
+                children: [
+                  SteppedThinkingSpinner(
+                    size: 14,
+                    strokeWidth: 2,
+                    color: theme.colorScheme.primary,
                   ),
-                ),
-              ],
-            ),
-          ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      hasLiveStatus
+                          ? liveStatus
+                          : 'A2UI Agent is generating interactive widgets and tool calls...',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: Colors.grey,
+                        fontFamily: hasLiveStatus ? 'monospace' : null,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
         _buildInputBar(theme),
       ],
     );

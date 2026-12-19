@@ -1,3 +1,13 @@
+## 1.5.36
+
+* **Live Hypura Prefill Progress UI (`playground_controller.dart`, `chat_bubble.dart`, `agent_inspector.dart`)**:
+  * Added `PlaygroundController.streamingStatus` and `updateStreamingStatus(String?)`, displaying live prefill/reasoning status beside `SteppedTypingIndicator` in `ChatBubble` and in `AgentInspector` (including when driven by external controllers like `McpA2uiChatController`).
+* **Local Claude Code CLI Provider UI & Routing (`claude_code_config_panel.dart`, `llm_config_form.dart`, `llm_profiles_tab.dart`, `settings_drawer.dart`, `agent_inspector.dart`, `playground_controller.dart`, `model_pricing_service.dart`)**:
+  * Added desktop-only `LlmProvider.claudeCode` option, dedicated `ClaudeCodeConfigPanel` (auto-probing live models with resolved versions like `Default (recommended) (claude-opus-5-5)`, model-aware `--effort`, `--permission-mode`, `--add-dir`, `--mcp-config`, `/compact`, `CLAUDE.md`, and `.claude/settings.local.json` rule editor), and `PlaygroundController.formatClaudeModelLabel(...)` on profile cards.
+  * Updated `AgentInspector` in Claude Code mode to show `Claude Usage Limits (Pro / Max)` (5-Hour Session Window & Weekly Limit 7 Days), live token/tool status pills, and hide API pricing/context bars; subscribed to `LLMService` Claude Code events for external controllers.
+* **Dependency & Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.30`) and `material_ui` (`^1.14.0`); added `test/todo_29_hypura_status_test.dart` and `test/claude_code_ui_test.dart`.
+
 ## 1.5.35
 
 * **Remove Legacy `hasDuplicateSignature` Short-Circuit (`playground_controller.dart`)**:

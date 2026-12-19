@@ -206,12 +206,30 @@ class ChatBubble extends StatelessWidget {
                       ),
                     ),
                   if (showTypingIndicator)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
                         vertical: 8.0,
                         horizontal: 4.0,
                       ),
-                      child: SteppedTypingIndicator(),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SteppedTypingIndicator(),
+                          if (controller?.streamingStatus != null) ...[
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                controller!.streamingStatus!,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     )
                   else if (_isHtmlContent(contentToShow))
                     _buildTextContent(context, contentToShow, theme)

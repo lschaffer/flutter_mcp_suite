@@ -56,6 +56,9 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
   final TextEditingController _topPCtrl = TextEditingController();
   final TextEditingController _repeatPenaltyCtrl = TextEditingController();
   final TextEditingController _seedCtrl = TextEditingController();
+  final TextEditingController _claudeCliPathCtrl = TextEditingController();
+  final TextEditingController _claudeAdditionalDirsCtrl =
+      TextEditingController();
 
   bool _isSlm = false;
   bool _isMultiModal = true;
@@ -66,6 +69,8 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
   AuthMethod _authMethod = AuthMethod.apiKey;
   String? _oauthProviderId;
   OAuthProviderConfig? _oauthConfig;
+  String _claudePermissionMode = 'default';
+  bool _shareTealKitMcp = false;
 
   // Global strategy panel state
   bool _isGlobalSettingsExpanded = false;
@@ -121,6 +126,8 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
     _topPCtrl.dispose();
     _repeatPenaltyCtrl.dispose();
     _seedCtrl.dispose();
+    _claudeCliPathCtrl.dispose();
+    _claudeAdditionalDirsCtrl.dispose();
     super.dispose();
   }
 
@@ -155,6 +162,10 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       _authMethod = AuthMethod.apiKey;
       _oauthProviderId = null;
       _oauthConfig = null;
+      _claudeCliPathCtrl.clear();
+      _claudeAdditionalDirsCtrl.clear();
+      _claudePermissionMode = 'default';
+      _shareTealKitMcp = false;
     });
   }
 
@@ -189,6 +200,10 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       _authMethod = profile.authMethod;
       _oauthProviderId = profile.oauthProviderId;
       _oauthConfig = profile.oauthConfig;
+      _claudeCliPathCtrl.text = profile.claudeCliPath;
+      _claudeAdditionalDirsCtrl.text = profile.claudeAdditionalDirs.join('\n');
+      _claudePermissionMode = profile.claudePermissionMode;
+      _shareTealKitMcp = profile.shareTealKitMcp;
     });
   }
 
@@ -274,6 +289,14 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
       authMethod: _authMethod,
       oauthProviderId: _oauthProviderId,
       oauthConfig: _oauthConfig,
+      claudeCliPath: _claudeCliPathCtrl.text.trim(),
+      claudePermissionMode: _claudePermissionMode,
+      claudeAdditionalDirs: _claudeAdditionalDirsCtrl.text
+          .split(RegExp(r'\r?\n'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false),
+      shareTealKitMcp: _shareTealKitMcp,
     );
 
     await widget.controller.saveProfile(profile);
@@ -297,6 +320,8 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
         return Icons.auto_awesome;
       case LlmProvider.claude:
         return Icons.chat_bubble_outline;
+      case LlmProvider.claudeCode:
+        return Icons.auto_awesome_mosaic_outlined;
       case LlmProvider.openai:
         return Icons.psychology_outlined;
       case LlmProvider.ollama:
@@ -376,9 +401,11 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
     return ListView(
       padding: EdgeInsets.all(isMobile ? 12.0 : 16.0),
       children: [
-        // 1. Collapsible Global Tool Rules & Strategy (Pic 1, 4, 5)
-        _buildGlobalSettingsSection(theme),
-        const SizedBox(height: 16),
+        // 1. Collapsible Global Tool Rules & Strategy (hidden in Claude Code mode)
+        if (!widget.controller.isClaudeCodeActive) ...[
+          _buildGlobalSettingsSection(theme),
+          const SizedBox(height: 16),
+        ],
 
         // 2. Heading: Configured LLMs + "+ Add LLM"
         Row(
@@ -571,7 +598,7 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${profile.provider.displayName} • ${profile.model.isEmpty ? "No model selected" : profile.model}',
+                          '${profile.provider.displayName} • ${profile.provider == LlmProvider.claudeCode ? widget.controller.formatClaudeModelLabel(profile.model) : (profile.model.isEmpty ? "No model selected" : profile.model)}',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
@@ -986,46 +1013,57 @@ class _LlmProfilesTabState extends State<LlmProfilesTab>
                 setState(() => _oauthProviderId = val),
             oauthConfig: _oauthConfig,
             oauthService: widget.controller.oauthService,
+            reasoningEffortCtrl: _reasoningEffortCtrl,
+            claudeCliPathCtrl: _claudeCliPathCtrl,
+            claudeAdditionalDirsCtrl: _claudeAdditionalDirsCtrl,
+            claudePermissionMode: _claudePermissionMode,
+            onClaudePermissionModeChanged: (val) =>
+                setState(() => _claudePermissionMode = val),
+            shareTealKitMcp: _shareTealKitMcp,
+            onShareTealKitMcpChanged: (val) =>
+                setState(() => _shareTealKitMcp = val),
+            controller: widget.controller,
           ),
           const SizedBox(height: 8),
 
-          // Advanced Hyperparameters & Flags Expandable Section
-          ExpansionTile(
-            title: const Text(
-              'Advanced Settings & Hyperparameters',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            ),
-            tilePadding: EdgeInsets.zero,
-            children: [
-              LlmAdvancedSettingsForm(
-                tempCtrl: _tempCtrl,
-                maxTokensCtrl: _maxTokensCtrl,
-                maxToolOutputSizeCtrl: _maxToolOutputSizeCtrl,
-                tokenWarningThresholdCtrl: _tokenWarningThresholdCtrl,
-                topKCtrl: _topKCtrl,
-                topPCtrl: _topPCtrl,
-                repeatPenaltyCtrl: _repeatPenaltyCtrl,
-                seedCtrl: _seedCtrl,
-                thinking: _thinking,
-                onThinkingChanged: (val) => setState(() => _thinking = val),
-                isSlm: _isSlm,
-                onIsSlmChanged: (val) => setState(() => _isSlm = val),
-                isMultiModal: _isMultiModal,
-                onIsMultiModalChanged: (val) =>
-                    setState(() => _isMultiModal = val),
-                useNativeToolCall: _useNativeToolCall,
-                onUseNativeToolCallChanged: (val) =>
-                    setState(() => _useNativeToolCall = val),
-                useStreaming: _useStreaming,
-                onUseStreamingChanged: (val) =>
-                    setState(() => _useStreaming = val),
-                maxToolCallsCtrl: _maxToolCallsCtrl,
-                turnLimitCtrl: _turnLimitCtrl,
-                timeoutSecondsCtrl: _timeoutSecondsCtrl,
-                reasoningEffortCtrl: _reasoningEffortCtrl,
+          // Advanced Hyperparameters & Flags Expandable Section (hidden for Claude Code)
+          if (_provider != LlmProvider.claudeCode)
+            ExpansionTile(
+              title: const Text(
+                'Advanced Settings & Hyperparameters',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
               ),
-            ],
-          ),
+              tilePadding: EdgeInsets.zero,
+              children: [
+                LlmAdvancedSettingsForm(
+                  tempCtrl: _tempCtrl,
+                  maxTokensCtrl: _maxTokensCtrl,
+                  maxToolOutputSizeCtrl: _maxToolOutputSizeCtrl,
+                  tokenWarningThresholdCtrl: _tokenWarningThresholdCtrl,
+                  topKCtrl: _topKCtrl,
+                  topPCtrl: _topPCtrl,
+                  repeatPenaltyCtrl: _repeatPenaltyCtrl,
+                  seedCtrl: _seedCtrl,
+                  thinking: _thinking,
+                  onThinkingChanged: (val) => setState(() => _thinking = val),
+                  isSlm: _isSlm,
+                  onIsSlmChanged: (val) => setState(() => _isSlm = val),
+                  isMultiModal: _isMultiModal,
+                  onIsMultiModalChanged: (val) =>
+                      setState(() => _isMultiModal = val),
+                  useNativeToolCall: _useNativeToolCall,
+                  onUseNativeToolCallChanged: (val) =>
+                      setState(() => _useNativeToolCall = val),
+                  useStreaming: _useStreaming,
+                  onUseStreamingChanged: (val) =>
+                      setState(() => _useStreaming = val),
+                  maxToolCallsCtrl: _maxToolCallsCtrl,
+                  turnLimitCtrl: _turnLimitCtrl,
+                  timeoutSecondsCtrl: _timeoutSecondsCtrl,
+                  reasoningEffortCtrl: _reasoningEffortCtrl,
+                ),
+              ],
+            ),
           const SizedBox(height: 16),
 
           // Bottom Action Buttons: Cancel and Save Profile (Pic 2)

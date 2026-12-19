@@ -108,7 +108,11 @@ class ModelPricingService {
     String baseUrl = '',
   }) {
     final rawModel = model.trim();
-    if (rawModel.isEmpty && provider != LlmProvider.embedded) return null;
+    if (rawModel.isEmpty &&
+        provider != LlmProvider.embedded &&
+        provider != LlmProvider.claudeCode) {
+      return null;
+    }
 
     final config = LlmConfig(
       provider: provider,
@@ -116,6 +120,9 @@ class ModelPricingService {
       baseUrl: baseUrl,
       apiKey: '',
     );
+    if (provider == LlmProvider.claudeCode) {
+      return null;
+    }
     if (isLocalOrFree(config)) {
       final ctx = provider == LlmProvider.embedded ? 8192 : 131072;
       return ModelPriceInfo(
@@ -162,7 +169,8 @@ class ModelPricingService {
   /// Check whether the given configuration is a free local provider (Ollama, embedded, localhost).
   static bool isLocalOrFree(LlmConfig config) {
     if (config.provider == LlmProvider.ollama ||
-        config.provider == LlmProvider.embedded) {
+        config.provider == LlmProvider.embedded ||
+        config.provider == LlmProvider.claudeCode) {
       return true;
     }
     final rawBase = config.baseUrl.trim().toLowerCase();
@@ -188,6 +196,9 @@ class ModelPricingService {
   /// Resolves the live price for an LLM model dynamically.
   static Future<ModelPriceInfo> fetchPrice(LlmConfig config) async {
     final rawModel = config.model.trim();
+    if (config.provider == LlmProvider.claudeCode) {
+      return ModelPriceInfo.unknown;
+    }
     if (rawModel.isEmpty && config.provider != LlmProvider.embedded) {
       return ModelPriceInfo.unknown;
     }

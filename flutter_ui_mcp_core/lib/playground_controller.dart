@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
@@ -495,6 +496,227 @@ class PlaygroundController extends ChangeNotifier {
   /// Hint message injected alongside the forced no-tools turn.
   String? _forcedNoToolHintNextTurn;
 
+  /// Live server-side streaming status (e.g. Hypura prefill progress or reasoning heartbeat).
+  String? _streamingStatus;
+
+  /// Live status message emitted during streaming before the first content token.
+  String? get streamingStatus => _streamingStatus;
+
+  /// Updates the live streaming status banner (e.g. when an external
+  /// controller such as `McpA2uiChatController` is streaming Hypura prefill
+  /// progress or model reasoning heartbeats).
+  void updateStreamingStatus(String? status) {
+    final normalized = (status != null && status.trim().isNotEmpty)
+        ? status.trim()
+        : null;
+    if (_streamingStatus == normalized || _isDisposed) return;
+    _streamingStatus = normalized;
+    notifyListeners();
+  }
+
+  // ── Local Claude Code CLI Engine (Desktop-Only) ───────────────
+  ClaudeCodeService? _claudeCodeService;
+  bool _ownsClaudeCodeService = false;
+  StreamSubscription<ClaudeCodeEvent>? _claudeEventsSub;
+  Completer<void>? _activeClaudeTurn;
+  ClaudeRateLimitInfo? _claudeRateLimit;
+  List<ClaudeModelOption> _claudeModels =
+      List<ClaudeModelOption>.from(kFallbackClaudeModels);
+  int _claudeToolsCount = 0;
+  String? _claudeActiveModel;
+  bool? _claudeLoggedIn;
+  String? _claudeCliVersion;
+  String? _claudeCliDetectedPath;
+  int _claudePromptTokens = 0;
+  int _claudeCompletionTokens = 0;
+  int _claudeTotalTokens = 0;
+  double? _claudeEstimatedCostUsd;
+
+  /// True when the active LLM profile uses the local Claude Code CLI engine.
+  bool get isClaudeCodeActive => _llmConfig.provider == LlmProvider.claudeCode;
+
+  /// Lazily initialized [ClaudeCodeService] instance (or injected test double).
+  ClaudeCodeService get claudeCodeService {
+    if (_claudeCodeService == null) {
+      _claudeCodeService = ClaudeCodeService(
+        initialConfig: ClaudeCodeConfig.fromLlmConfig(_llmConfig),
+      );
+      _ownsClaudeCodeService = true;
+    }
+    return _claudeCodeService!;
+  }
+
+  /// Latest Pro/Max rate-limit windows reported by Claude Code CLI.
+  ClaudeRateLimitInfo? get claudeRateLimit => _claudeRateLimit;
+
+  /// Live model options discovered from Claude Code CLI's `initialize` handshake.
+  List<ClaudeModelOption> get claudeModels => List.unmodifiable(_claudeModels);
+
+  /// Formats a stored Claude Code model alias/ID (e.g. `'default'`, `'sonnet'`)
+  /// with its live resolved model version when available (e.g.
+  /// `'Default (recommended) (claude-opus-5-5)'`).
+  String formatClaudeModelLabel(String rawModel) {
+    final trimmed = rawModel.trim();
+    if (_claudeModels.isNotEmpty) {
+      if (trimmed.isEmpty) {
+        final def = _claudeModels.firstWhere(
+          (m) => m.isDefault,
+          orElse: () => _claudeModels.first,
+        );
+        return def.formattedLabel;
+      }
+      for (final m in _claudeModels) {
+        if (m.name == trimmed ||
+            m.model == trimmed ||
+            m.resolvedModel == trimmed) {
+          return m.formattedLabel;
+        }
+      }
+    }
+    return trimmed.isEmpty ? 'Default' : trimmed;
+  }
+
+  /// Number of active tools reported by the running Claude Code session.
+  int get claudeToolsCount => _claudeToolsCount;
+
+  /// Active resolved model ID reported by Claude Code CLI.
+  String? get claudeActiveModel => _claudeActiveModel;
+
+  /// Authentication status reported by Claude Code CLI (`null` until probed).
+  bool? get claudeLoggedIn => _claudeLoggedIn;
+
+  /// Detected `claude --version` string.
+  String? get claudeCliVersion => _claudeCliVersion;
+
+  /// Detected path to the local `claude` CLI executable.
+  String? get claudeCliDetectedPath => _claudeCliDetectedPath;
+
+  /// Accumulated prompt/input tokens reported by Claude Code CLI.
+  int get claudePromptTokens => _claudePromptTokens;
+
+  /// Accumulated completion/output tokens reported by Claude Code CLI.
+  int get claudeCompletionTokens => _claudeCompletionTokens;
+
+  /// Accumulated total tokens reported by Claude Code CLI.
+  int get claudeTotalTokens => _claudeTotalTokens;
+
+  /// Latest estimated cost in USD reported by Claude Code CLI (`result.total_cost_usd`).
+  double? get claudeEstimatedCostUsd => _claudeEstimatedCostUsd;
+
+  /// Probes the local `claude` CLI installation, version, auth status, and models.
+  Future<ClaudeCodeDetectedInfo> probeClaudeCode({
+    String? customCliPath,
+  }) async {
+    final svc = claudeCodeService;
+    _ensureClaudeEventsSubscribed();
+    final info = await svc.probeCli(
+      customPath: customCliPath,
+      workspaceDir: _workspaceDirectory.isNotEmpty ? _workspaceDirectory : null,
+    );
+    _claudeCliDetectedPath = info.path;
+    _claudeCliVersion = info.version;
+    if (info.loggedIn != null) _claudeLoggedIn = info.loggedIn;
+    if (info.rateLimit != null) _claudeRateLimit = info.rateLimit;
+    if (svc.models.isNotEmpty) {
+      _claudeModels = List<ClaudeModelOption>.from(svc.models);
+    }
+    notifyListeners();
+    return info;
+  }
+
+  /// Sends `/compact` to the active Claude Code CLI session.
+  Future<void> compactClaudeContext() async {
+    if (!isClaudeCodeActive) return;
+    final svc = claudeCodeService;
+    _ensureClaudeEventsSubscribed();
+    if (!svc.isRunning) {
+      await svc.start(
+        workspaceDir: _workspaceDirectory,
+        mode: _codingSubMode,
+        mcpServers: _servers,
+      );
+    }
+    if (svc.isRunning) {
+      svc.compactContext();
+    }
+  }
+
+  /// Path to `<workspace>/.claude/settings.local.json`, or empty if no workspace is set.
+  String get claudeLocalSettingsPath {
+    final ws = _workspaceDirectory.trim();
+    if (ws.isEmpty || kIsWeb) return '';
+    return p.join(ws, '.claude', 'settings.local.json');
+  }
+
+  /// Loads `permissions.{allow,ask,deny}` from `<workspace>/.claude/settings.local.json`.
+  ClaudePermissionRules loadClaudePermissionRules() {
+    final filePath = claudeLocalSettingsPath;
+    if (filePath.isEmpty) return const ClaudePermissionRules();
+    try {
+      final raw = readTextFileSync(filePath);
+      return parseClaudeLocalSettingsPermissions(raw);
+    } catch (_) {
+      return const ClaudePermissionRules();
+    }
+  }
+
+  /// Saves `permissions.{allow,ask,deny}` into `<workspace>/.claude/settings.local.json`,
+  /// preserving all unrelated JSON keys.
+  void saveClaudePermissionRules(ClaudePermissionRules rules) {
+    final filePath = claudeLocalSettingsPath;
+    if (filePath.isEmpty) return;
+    try {
+      final existing = readTextFileSync(filePath);
+      final merged = mergeClaudeLocalSettingsPermissions(existing, rules);
+      writeTextFileSync(filePath, merged, createParent: true);
+      notifyListeners();
+    } catch (e) {
+      _log('[ClaudeCode] Failed to save permission rules: $e');
+    }
+  }
+
+  void _ensureClaudeEventsSubscribed() {
+    if (_claudeEventsSub != null) return;
+    _claudeEventsSub = claudeCodeService.events.listen(_handleClaudeGlobalEvent);
+  }
+
+  void _handleClaudeGlobalEvent(ClaudeCodeEvent event) {
+    if (_isDisposed) return;
+    switch (event) {
+      case ClaudeModelsEvent(:final models):
+        if (models.isNotEmpty) {
+          _claudeModels = List<ClaudeModelOption>.from(models);
+          notifyListeners();
+        }
+      case ClaudeAuthStatusEvent(:final loggedIn):
+        _claudeLoggedIn = loggedIn;
+        notifyListeners();
+      case ClaudeReadyEvent(:final model, :final toolsCount):
+        _claudeActiveModel = model;
+        _claudeToolsCount = toolsCount;
+        notifyListeners();
+      case ClaudeRateLimitEvent(:final rateLimit):
+        _claudeRateLimit = rateLimit;
+        notifyListeners();
+      case ClaudeUsageEvent(
+          :final promptTokens,
+          :final completionTokens,
+          :final totalTokens,
+          :final estimatedCostUsd,
+        ):
+        _claudePromptTokens += promptTokens;
+        _claudeCompletionTokens += completionTokens;
+        _claudeTotalTokens += totalTokens;
+        if (estimatedCostUsd != null) {
+          _claudeEstimatedCostUsd =
+              (_claudeEstimatedCostUsd ?? 0.0) + estimatedCostUsd;
+        }
+        notifyListeners();
+      default:
+        break;
+    }
+  }
+
   /// Tracks already-executed tool call IDs.
   final Set<String> _executedToolCallIds = {};
   // ────────────────────────────────────────────────────────────────
@@ -782,11 +1004,13 @@ class PlaygroundController extends ChangeNotifier {
     this.attachmentTextExtractor,
     TokenStore? tokenStore,
     OAuthService? oauthService,
+    this._claudeCodeService,
   }) : _llmConfig = _sanitizeInitialLlmConfig(
          (initialLlmConfigs != null && initialLlmConfigs.isNotEmpty)
              ? initialLlmConfigs.first
              : initialLlmConfig,
        ),
+       _ownsClaudeCodeService = false,
        _toolDeliveryStrategy = toolDeliveryStrategy,
        // ignore: prefer_initializing_formals
        _progressiveMcpDiscovery =
@@ -831,6 +1055,7 @@ class PlaygroundController extends ChangeNotifier {
       }
     }
     _registerEmbeddedLlmHandlers();
+    LLMService.addClaudeCodeEventListener(_handleClaudeGlobalEvent);
     GenerateImageTool.imageGenConfigProvider = () => _imageGenConfig;
     GenerateImageTool.activeConfigProvider = () => _llmConfig;
     GenerateImageTool.configuredProfilesProvider = () => List.unmodifiable(_llmConfigs);
@@ -1099,6 +1324,12 @@ class PlaygroundController extends ChangeNotifier {
       if (_pendingToolApproval != null) {
         _pendingToolApproval!.completer.complete(ToolApprovalDecision.deny);
         _pendingToolApproval = null;
+      }
+      if (isClaudeCodeActive && _claudeCodeService != null) {
+        _claudeCodeService!.cancel();
+        if (_activeClaudeTurn != null && !_activeClaudeTurn!.isCompleted) {
+          _activeClaudeTurn!.complete();
+        }
       }
       notifyListeners();
     }
@@ -2013,6 +2244,13 @@ class PlaygroundController extends ChangeNotifier {
     _subAgents.clear();
     _pendingParts.clear();
     _errorMessage = null;
+    if (isClaudeCodeActive && _claudeCodeService != null) {
+      _claudeCodeService!.clearSession();
+    }
+    _claudePromptTokens = 0;
+    _claudeCompletionTokens = 0;
+    _claudeTotalTokens = 0;
+    _claudeEstimatedCostUsd = null;
     notifyListeners();
   }
 
@@ -2459,6 +2697,17 @@ class PlaygroundController extends ChangeNotifier {
             }
           }
         }
+      }
+
+      final activeLlmConfig = _llmConfig;
+      if (activeLlmConfig.provider == LlmProvider.claudeCode) {
+        await _sendMessageViaClaudeCode(
+          text,
+          config: activeLlmConfig,
+          attachments: processedAttachments,
+          extractedDocParts: extractedDocParts,
+        );
+        return;
       }
 
       final subPrompts = parseSubPromptSteps(text);
@@ -2959,6 +3208,7 @@ class PlaygroundController extends ChangeNotifier {
             LLMResponse? finalResponse;
 
             try {
+              _streamingStatus = null;
               await for (final chunk in LLMService.generateStream(
                 config: activeLlmConfig,
                 messages: requestMsgs,
@@ -2966,7 +3216,13 @@ class PlaygroundController extends ChangeNotifier {
                 systemPrompt: systemPrompt,
               )) {
                 if (_cancelRequested) break;
+                if (chunk.statusMessage != null &&
+                    chunk.statusMessage!.isNotEmpty) {
+                  _streamingStatus = chunk.statusMessage;
+                  _notifyStreamingListeners();
+                }
                 if (chunk.textDelta.isNotEmpty) {
+                  _streamingStatus = null;
                   textBuffer.write(chunk.textDelta);
                   final idx = _messages.indexWhere((m) => m.id == assistantId);
                   if (idx != -1) {
@@ -2977,11 +3233,13 @@ class PlaygroundController extends ChangeNotifier {
                   }
                 }
                 if (chunk.isDone) {
+                  _streamingStatus = null;
                   finalResponse = chunk.finalResponse;
                   _flushStreamingListeners();
                 }
               }
             } finally {
+              _streamingStatus = null;
               _cancelStreamingThrottle();
               _messages.removeWhere((m) => m.id == assistantId);
             }
@@ -3444,10 +3702,215 @@ class PlaygroundController extends ChangeNotifier {
   @visibleForTesting
   void debugFlushStreamingListeners() => _flushStreamingListeners();
 
+  Future<void> _sendMessageViaClaudeCode(
+    String text, {
+    required LlmConfig config,
+    List<MessageAttachment>? attachments,
+    List<DocumentPart> extractedDocParts = const [],
+  }) async {
+    final svc = claudeCodeService;
+    _ensureClaudeEventsSubscribed();
+
+    final userMsg = ChatMessage(
+      id: _uuid.v4(),
+      content: text,
+      role: ChatRole.user,
+      timestamp: DateTime.now(),
+      attachments: attachments,
+      parts: extractedDocParts.isNotEmpty
+          ? [
+              if (text.trim().isNotEmpty) TextPart(text),
+              ...extractedDocParts,
+            ]
+          : null,
+    );
+    _messages.add(userMsg);
+
+    final assistantId = _uuid.v4();
+    final streamMsg = ChatMessage(
+      id: assistantId,
+      content: '',
+      role: ChatRole.assistant,
+      timestamp: DateTime.now(),
+    );
+    _messages.add(streamMsg);
+    _streamingStatus = null;
+    notifyListeners();
+
+    final desiredCfg = ClaudeCodeConfig.fromLlmConfig(config);
+    svc.updateConfig(desiredCfg, restartIfRunning: false);
+
+    final mode = (_codingSubMode == '/plan' || _codingSubMode == '/ask')
+        ? 'plan'
+        : 'code';
+    final turnCompleter = Completer<void>();
+    _activeClaudeTurn = turnCompleter;
+    final textBuffer = StringBuffer();
+
+    final turnSub = svc.events.listen((event) {
+      if (_isDisposed) {
+        if (!turnCompleter.isCompleted) turnCompleter.complete();
+        return;
+      }
+      switch (event) {
+        case ClaudeChunkEvent(:final text):
+          _streamingStatus = null;
+          textBuffer.write(text);
+          final idx = _messages.indexWhere((m) => m.id == assistantId);
+          if (idx != -1) {
+            _messages[idx] = streamMsg.copyWith(content: textBuffer.toString());
+            _notifyStreamingListeners();
+          }
+        case ClaudeStatusEvent(:final message):
+          _streamingStatus = message;
+          _log('[ClaudeCode] $message');
+          _notifyStreamingListeners();
+        case ClaudeToolUseEvent(:final toolId, :final toolName, :final input):
+          _log('[ClaudeCode] Tool call: $toolName');
+          final idx = _messages.indexWhere((m) => m.id == assistantId);
+          final callMsg = ChatMessage(
+            id: toolId.isNotEmpty ? toolId : _uuid.v4(),
+            content: 'Calling tool: $toolName with arguments: ${jsonEncode(input)}',
+            role: ChatRole.assistant,
+            type: MessageType.toolCall,
+            toolName: toolName,
+            toolArguments: input,
+            timestamp: DateTime.now(),
+          );
+          if (idx != -1) {
+            _messages.insert(idx, callMsg);
+          } else {
+            _messages.add(callMsg);
+          }
+          notifyListeners();
+        case ClaudeToolResultEvent(
+            :final toolId,
+            :final toolName,
+            :final isError,
+            :final output,
+          ):
+          _log('[ClaudeCode] Tool result: $toolName (error=$isError)');
+          final idx = _messages.indexWhere((m) => m.id == assistantId);
+          final resMsg = ChatMessage(
+            id: toolId.isNotEmpty ? '${toolId}_res' : _uuid.v4(),
+            content: output,
+            role: ChatRole.tool,
+            type: MessageType.toolResponse,
+            toolName: toolName,
+            toolResult: MCPToolResult(
+              content: [MCPContent(type: 'text', text: output)],
+              isError: isError,
+            ),
+            timestamp: DateTime.now(),
+          );
+          if (idx != -1) {
+            _messages.insert(idx, resMsg);
+          } else {
+            _messages.add(resMsg);
+          }
+          notifyListeners();
+        case ClaudePermissionRequestEvent(
+            :final requestId,
+            :final toolName,
+            :final input,
+            :final riskLevel,
+          ):
+          unawaited(() async {
+            final completer = Completer<ToolApprovalDecision>();
+            _pendingToolApproval = PendingToolApproval(
+              id: requestId,
+              toolName: toolName,
+              arguments: input,
+              riskLevel: riskLevel,
+              completer: completer,
+            );
+            notifyListeners();
+            final decision = await completer.future;
+            _pendingToolApproval = null;
+            notifyListeners();
+            svc.respondPermission(
+              requestId,
+              approved: decision != ToolApprovalDecision.deny,
+              always: decision == ToolApprovalDecision.alwaysAccept ||
+                  decision == ToolApprovalDecision.acceptEditsInWorkspace,
+            );
+          }());
+        case ClaudeErrorEvent(:final message):
+          _errorMessage = message;
+          _log('[ClaudeCode ERROR] $message');
+          _messages.add(
+            ChatMessage(
+              id: _uuid.v4(),
+              content: message,
+              role: ChatRole.system,
+              type: MessageType.log,
+              timestamp: DateTime.now(),
+            ),
+          );
+          if (!turnCompleter.isCompleted) turnCompleter.complete();
+        case ClaudeDoneEvent():
+          if (!turnCompleter.isCompleted) turnCompleter.complete();
+        case ClaudeProcessClosedEvent():
+          if (!turnCompleter.isCompleted) turnCompleter.complete();
+        default:
+          break;
+      }
+    });
+
+    try {
+      if (!svc.isRunning) {
+        await svc.start(
+          workspaceDir: _workspaceDirectory,
+          mode: mode,
+          mcpServers: _servers,
+        );
+      }
+      if (!turnCompleter.isCompleted && svc.isRunning) {
+        final images = <({String mimeType, String base64Data})>[];
+        if (attachments != null) {
+          for (final att in attachments) {
+            if (att.bytes != null && ImageOptimizer.isImageMime(att.mimeType)) {
+              images.add((
+                mimeType: att.mimeType,
+                base64Data: base64Encode(att.bytes!),
+              ));
+            }
+          }
+        }
+        final promptParts = <String>[
+          if (text.trim().isNotEmpty) text,
+          for (final doc in extractedDocParts)
+            if (doc.textContent != null && doc.textContent!.trim().isNotEmpty)
+              '[Attached File: ${doc.fileName}]\n${doc.textContent}',
+        ];
+        svc.sendPrompt(promptParts.join('\n\n'), images: images);
+        await turnCompleter.future;
+      }
+    } finally {
+      await turnSub.cancel();
+      if (identical(_activeClaudeTurn, turnCompleter)) {
+        _activeClaudeTurn = null;
+      }
+      _streamingStatus = null;
+      _flushStreamingListeners();
+      _cancelStreamingThrottle();
+      final idx = _messages.indexWhere((m) => m.id == assistantId);
+      if (idx != -1 && _messages[idx].content.trim().isEmpty) {
+        _messages.removeAt(idx);
+      }
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _isDisposed = true;
     _cancelStreamingThrottle();
+    LLMService.removeClaudeCodeEventListener(_handleClaudeGlobalEvent);
+    unawaited(_claudeEventsSub?.cancel());
+    if (_ownsClaudeCodeService && _claudeCodeService != null) {
+      unawaited(_claudeCodeService!.dispose());
+    }
     _mcpManager.removeListener(notifyListeners);
     _mcpManager.disconnectAll();
     _mcpManager.dispose();

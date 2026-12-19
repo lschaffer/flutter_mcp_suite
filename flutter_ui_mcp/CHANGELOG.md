@@ -1,3 +1,8 @@
+## 1.5.36
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.30`), `flutter_ui_mcp_core` (`^1.5.36`), and `material_ui` (`^1.14.0`) with live Hypura prefill progress streaming and desktop-only Local Claude Code CLI provider support.
+
 ## 1.5.35
 
 * **Synchronized Suite Upgrade**:

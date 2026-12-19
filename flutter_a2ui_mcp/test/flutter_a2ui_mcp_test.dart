@@ -618,6 +618,244 @@ root = Text(text="All systems nominal")
       controller.dispose();
     },
   );
+
+  test(
+    'McpA2uiChatController mirrors live streamingStatus (Hypura prefill) to PlaygroundController and clears on text/done',
+    () async {
+      final streamCtrl = StreamController<LLMStreamChunk>();
+      final playgroundCtrl = PlaygroundController(
+        initialLlmConfig: const LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          model: 'qwen4-35b-a3b',
+          apiKey: 'local',
+          baseUrl: 'http://localhost:8080/v1',
+        ),
+      );
+      final observedA2uiStatuses = <String?>[];
+      final observedPlaygroundStatuses = <String?>[];
+
+      final controller = McpA2uiChatController(
+        llmConfig: const LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          model: 'qwen4-35b-a3b',
+          apiKey: 'local',
+          baseUrl: 'http://localhost:8080/v1',
+        ),
+        playgroundController: playgroundCtrl,
+        llmStreamGenerator: ({
+          required LlmConfig config,
+          required List<ChatMessage> messages,
+          List<MCPTool>? tools,
+          String? systemPrompt,
+        }) =>
+            streamCtrl.stream,
+      );
+
+      controller.addListener(() {
+        observedA2uiStatuses.add(controller.streamingStatus);
+      });
+      playgroundCtrl.addListener(() {
+        observedPlaygroundStatuses.add(playgroundCtrl.streamingStatus);
+      });
+
+      final doneCompleter = Completer<void>();
+      controller.addListener(() {
+        if (!controller.isGenerating && !doneCompleter.isCompleted) {
+          doneCompleter.complete();
+        }
+      });
+
+      controller.sendMessage('Find family-friendly stays in Barcelona');
+      const prefillMsg = 'Prefill: 3072/7707 tokens (40%, 72.1 tok/s)';
+      streamCtrl.add(
+        const LLMStreamChunk(textDelta: '', statusMessage: prefillMsg),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(controller.streamingStatus, equals(prefillMsg));
+      expect(playgroundCtrl.streamingStatus, equals(prefillMsg));
+
+      streamCtrl.add(const LLMStreamChunk(textDelta: 'Here are stays.'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(controller.streamingStatus, isNull);
+      expect(playgroundCtrl.streamingStatus, isNull);
+
+      streamCtrl.add(
+        const LLMStreamChunk(
+          textDelta: '',
+          isDone: true,
+          finalResponse: LLMResponse(text: 'Here are stays.'),
+        ),
+      );
+      await streamCtrl.close();
+      await doneCompleter.future.timeout(const Duration(seconds: 5));
+
+      expect(observedA2uiStatuses, contains(prefillMsg));
+      expect(observedPlaygroundStatuses, contains(prefillMsg));
+      expect(controller.streamingStatus, isNull);
+      expect(playgroundCtrl.streamingStatus, isNull);
+
+      controller.dispose();
+      playgroundCtrl.dispose();
+    },
+  );
+
+  test(
+    'McpA2uiChatController removes empty sanitized assistant entry when textual tool_call triggers tool execution',
+    () async {
+      final tool = _CountingSwarmTool();
+      int turn = 0;
+
+      final controller = McpA2uiChatController(
+        llmConfig: const LlmConfig(
+          provider: LlmProvider.claudeCode,
+          model: 'sonnet',
+          apiKey: '',
+        ),
+        tools: [tool],
+        llmStreamGenerator: ({
+          required LlmConfig config,
+          required List<ChatMessage> messages,
+          List<MCPTool>? tools,
+          String? systemPrompt,
+        }) async* {
+          turn++;
+          if (turn == 1) {
+            const rawCall =
+                '<tool_call>{"name": "query_swarm_status", "arguments": {}}</tool_call>';
+            yield const LLMStreamChunk(
+              textDelta: rawCall,
+              isDone: true,
+              finalResponse: LLMResponse(
+                text: '',
+                toolCalls: [
+                  LLMToolCall(
+                    id: 'call_tc_1',
+                    name: 'query_swarm_status',
+                    arguments: {},
+                  ),
+                ],
+              ),
+            );
+          } else {
+            yield const LLMStreamChunk(
+              textDelta: 'Done checking swarm.',
+              isDone: true,
+              finalResponse: LLMResponse(text: 'Done checking swarm.'),
+            );
+          }
+        },
+      );
+
+      final doneCompleter = Completer<void>();
+      controller.sendMessage('Check swarm');
+      if (!controller.isGenerating) {
+        doneCompleter.complete();
+      } else {
+        controller.addListener(() {
+          if (!controller.isGenerating && !doneCompleter.isCompleted) {
+            doneCompleter.complete();
+          }
+        });
+      }
+      await doneCompleter.future.timeout(const Duration(seconds: 5));
+
+      expect(tool.execCount, equals(1));
+      expect(turn, equals(2));
+      final assistantTexts = controller.entries
+          .where((e) => e.kind == A2uiChatEntryKind.assistant)
+          .map((e) => e.text)
+          .toList();
+      expect(assistantTexts, equals(['Done checking swarm.']));
+      expect(
+        assistantTexts.any((t) => t.contains('<tool_call>')),
+        isFalse,
+      );
+
+      controller.dispose();
+    },
+  );
+
+  test(
+    'McpA2uiChatController remaps colliding Express surface("main") IDs across follow-up turns so WeatherChart renders',
+    () {
+      final playgroundCtrl = PlaygroundController(
+        initialLlmConfig: const LlmConfig(
+          provider: LlmProvider.claudeCode,
+          model: 'sonnet',
+          apiKey: '',
+        ),
+      );
+      final controller = McpA2uiChatController(
+        llmConfig: const LlmConfig(
+          provider: LlmProvider.claudeCode,
+          model: 'sonnet',
+          apiKey: '',
+        ),
+        playgroundController: playgroundCtrl,
+        useExpressFormat: true,
+        customComponents: [
+          ComponentImplementation(
+            name: 'WeatherForm',
+            schema: S.object(
+              properties: {'title': S.string()},
+            ),
+            builder: (ctx, node, props, buildChild) => const SizedBox(),
+          ),
+          ComponentImplementation(
+            name: 'WeatherChart',
+            schema: S.object(
+              properties: {
+                'title': S.string(),
+                'times': S.list(items: S.string()),
+                'channels': S.list(
+                  items: S.object(
+                    properties: {
+                      'label': S.string(),
+                      'values': S.list(items: S.number()),
+                    },
+                  ),
+                ),
+              },
+            ),
+            builder: (ctx, node, props, buildChild) => const SizedBox(),
+          ),
+        ],
+      );
+
+      controller.processModelOutput(
+        '<a2ui>\nsurface("main")\nroot = WeatherForm(title="Select City")\n</a2ui>',
+      );
+      expect(controller.activeSurfaceIds.toList(), equals(['main']));
+
+      controller.processModelOutput(
+        'Graz, Austria — 24h outlook.\n'
+        '<a2ui>\n'
+        'surface("main")\n'
+        'root = WeatherChart(title="Graz", times=["2026-12-19T21:00"], channels=[{"label": "temperature_2m", "values": [3.2]}])\n'
+        '</a2ui>',
+      );
+
+      final ids = controller.activeSurfaceIds.toList();
+      expect(ids.length, equals(2));
+      expect(ids, contains('main'));
+      expect(ids.any((id) => id.startsWith('main_')), isTrue);
+
+      final surfaceEntries = controller.entries
+          .where((e) => e.kind == A2uiChatEntryKind.surface)
+          .toList();
+      expect(surfaceEntries.length, equals(2));
+
+      final errorLogs = playgroundCtrl.messages
+          .where((m) => m.content.contains('[A2UI Process Error]'))
+          .toList();
+      expect(errorLogs, isEmpty);
+
+      controller.dispose();
+      playgroundCtrl.dispose();
+    },
+  );
 }
 
 class _CountingSwarmTool extends McpLocalTool {

@@ -1,3 +1,13 @@
+## 1.5.30
+
+- **Live Hypura Prefill Progress Streaming (`llm_service.dart`)**:
+  - Forwarded `[Hypura]`-prefixed `delta.reasoning_content` chunks immediately via `LLMStreamChunk.statusMessage` (prefix stripped, unthrottled) without falsely triggering `hadReasoning` truncation warnings; preserved throttled `'Model reasoning...'` heartbeats for real model reasoning tokens.
+- **Local Claude Code CLI Provider & Engine (`models.dart`, `src/claude_code/`, `llm_service.dart`)**:
+  - Added desktop-only, WASM-safe `LlmProvider.claudeCode` (`claude_code`) with `LlmConfig` fields (`claudeCliPath`, `claudePermissionMode`, `claudeAdditionalDirs`, `shareTealKitMcp`).
+  - Added pure-Dart protocol module (`claude_code_protocol.dart`: `ClaudeModelOption.formattedLabel`, `ClaudeRateLimitInfo`, `ClaudePermissionRules`, `.claude/settings.local.json` merge/parse, `buildClaudeMcpConfigObject`, `translateClaudeStreamObject` including modern `account` login detection) and conditional `dart.library.io` `ClaudeCodeService` (`findClaudeCliPath` preferring native Windows `claude.exe`, `--version` + `--safe-mode` `initialize` handshake, stateful NDJSON session, and isolated stateless `runCompletionStream` with `--safe-mode`, `--tools ""`, `--system-prompt-file`, and temp working directory).
+  - Wired `LlmProvider.claudeCode` into `LLMService.generate`, `generateStream`, `fetchModels`, `buildClaudeCodeCompletionInput`, and live `ClaudeCodeEvent` listener fan-out (`addClaudeCodeEventListener` / `removeClaudeCodeEventListener`).
+- **Unit Tests**: Added `test/claude_code_protocol_test.dart` and expanded `test/stream_resilience_test.dart`.
+
 ## 1.5.29
 
 - **Remove Legacy `hasDuplicateSignature` Short-Circuit (`agents_engine.dart`)**:

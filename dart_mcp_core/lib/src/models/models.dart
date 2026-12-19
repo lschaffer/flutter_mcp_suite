@@ -13,6 +13,7 @@ enum LlmProvider {
   none,
   openai,
   claude,
+  claudeCode,
   gemini,
   ollama,
   openaiCompatible,
@@ -27,6 +28,8 @@ enum LlmProvider {
         return 'openai';
       case LlmProvider.claude:
         return 'claude';
+      case LlmProvider.claudeCode:
+        return 'claude_code';
       case LlmProvider.gemini:
         return 'gemini';
       case LlmProvider.ollama:
@@ -47,6 +50,9 @@ enum LlmProvider {
     if (clean == 'local_ai' || clean == 'localai') {
       return LlmProvider.embedded;
     }
+    if (clean == 'claudecode' || clean == 'claude-code') {
+      return LlmProvider.claudeCode;
+    }
     return LlmProvider.values.firstWhere(
       (v) => v.configKey == clean,
       orElse: () => LlmProvider.none,
@@ -61,6 +67,8 @@ enum LlmProvider {
         return 'OpenAI';
       case LlmProvider.claude:
         return 'Anthropic Claude';
+      case LlmProvider.claudeCode:
+        return 'Claude Code (Local CLI)';
       case LlmProvider.gemini:
         return 'Google Gemini';
       case LlmProvider.ollama:
@@ -138,6 +146,20 @@ class LlmConfig {
   /// OAuth SSO profiles (e.g. generic OIDC endpoints or custom client ID).
   final OAuthProviderConfig? oauthConfig;
 
+  /// Optional custom path to the local `claude` CLI executable (desktop-only).
+  /// Empty string auto-detects `claude` on `PATH` and standard install paths.
+  final String claudeCliPath;
+
+  /// Permission mode passed via `--permission-mode` for [LlmProvider.claudeCode]
+  /// (`'default'`, `'acceptEdits'`, `'plan'`, or `'auto'`).
+  final String claudePermissionMode;
+
+  /// Additional workspace directories passed via `--add-dir` to Claude Code CLI.
+  final List<String> claudeAdditionalDirs;
+
+  /// Whether enabled local MCP servers should be forwarded via `--mcp-config`.
+  final bool shareTealKitMcp;
+
   const LlmConfig({
     this.id,
     this.name,
@@ -167,6 +189,10 @@ class LlmConfig {
     this.authMethod = AuthMethod.apiKey,
     this.oauthProviderId,
     this.oauthConfig,
+    this.claudeCliPath = '',
+    this.claudePermissionMode = 'default',
+    this.claudeAdditionalDirs = const [],
+    this.shareTealKitMcp = false,
   });
 
   /// Duration timeout for HTTP requests, defaulting to 3 minutes (180 seconds).
@@ -197,7 +223,8 @@ class LlmConfig {
 
   bool get isConfigured {
     if (provider == LlmProvider.none) return false;
-    if (provider == LlmProvider.embedded) {
+    if (provider == LlmProvider.embedded ||
+        provider == LlmProvider.claudeCode) {
       return true;
     }
     if (model.trim().isEmpty) return false;
@@ -254,6 +281,10 @@ class LlmConfig {
     AuthMethod? authMethod,
     String? oauthProviderId,
     OAuthProviderConfig? oauthConfig,
+    String? claudeCliPath,
+    String? claudePermissionMode,
+    List<String>? claudeAdditionalDirs,
+    bool? shareTealKitMcp,
   }) {
     return LlmConfig(
       id: id ?? this.id,
@@ -287,6 +318,10 @@ class LlmConfig {
       authMethod: authMethod ?? this.authMethod,
       oauthProviderId: oauthProviderId ?? this.oauthProviderId,
       oauthConfig: oauthConfig ?? this.oauthConfig,
+      claudeCliPath: claudeCliPath ?? this.claudeCliPath,
+      claudePermissionMode: claudePermissionMode ?? this.claudePermissionMode,
+      claudeAdditionalDirs: claudeAdditionalDirs ?? this.claudeAdditionalDirs,
+      shareTealKitMcp: shareTealKitMcp ?? this.shareTealKitMcp,
     );
   }
 
@@ -324,6 +359,12 @@ class LlmConfig {
     'authMethod': authMethod.configKey,
     if (oauthProviderId != null) 'oauthProviderId': oauthProviderId,
     if (oauthConfig != null) 'oauthConfig': oauthConfig!.toJson(),
+    if (claudeCliPath.isNotEmpty) 'claudeCliPath': claudeCliPath,
+    if (claudePermissionMode != 'default')
+      'claudePermissionMode': claudePermissionMode,
+    if (claudeAdditionalDirs.isNotEmpty)
+      'claudeAdditionalDirs': claudeAdditionalDirs,
+    if (shareTealKitMcp) 'shareTealKitMcp': shareTealKitMcp,
   };
 
   factory LlmConfig.fromJson(Map<String, dynamic> json) {
@@ -386,6 +427,21 @@ class LlmConfig {
               Map<String, dynamic>.from(rawOAuthConfig),
             )
           : null,
+      claudeCliPath:
+          (json['claudeCliPath'] ?? json['claude_cli_path']) as String? ?? '',
+      claudePermissionMode:
+          (json['claudePermissionMode'] ?? json['claude_permission_mode'])
+                  as String? ??
+              'default',
+      claudeAdditionalDirs: ((json['claudeAdditionalDirs'] ??
+                  json['claude_additional_dirs']) as List?)
+              ?.map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false) ??
+          const [],
+      shareTealKitMcp:
+          (json['shareTealKitMcp'] ?? json['share_tealkit_mcp']) as bool? ??
+              false,
     );
   }
 

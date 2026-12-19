@@ -1,3 +1,13 @@
+## 1.2.20
+
+- **Live Streaming Status & Low-GPU Generating Bar (`a2ui_chat_controller.dart`, `flutter_a2ui_mcp.dart`)**:
+  - Tracked `McpA2uiChatController.streamingStatus` from `LLMStreamChunk.statusMessage` (mirroring to `PlaygroundController.updateStreamingStatus` / `AgentInspector`), replaced the static generating banner and 60 FPS `CircularProgressIndicator` with `SteppedThinkingSpinner` and live monospace status.
+- **A2UI 1.0 Express Surface Remapping & Claude Code Tool-Call Hygiene (`a2ui_chat_controller.dart`)**:
+  - Auto-remapped colliding `createSurface` IDs (e.g. repeated `surface("main")` across follow-up turns) to unique IDs so subsequent Express widgets render reliably instead of throwing `A2uiStateError`.
+  - Sanitized v1.0 `createSurface.components` via `_sanitizeV1ComponentEnvelope`, logged `[A2UI Process Error]` instead of swallowing errors silently, stripped `<tool_call>` tags in `_sanitizeAssistantText`, and removed empty sanitized assistant bubbles on tool-call turns.
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.30`), `flutter_ui_mcp_core` (`^1.5.36`), and `material_ui` (`^1.14.0`); expanded `test/flutter_a2ui_mcp_test.dart`.
+
 ## 1.2.19
 
 - **Synchronized Suite Upgrade**:

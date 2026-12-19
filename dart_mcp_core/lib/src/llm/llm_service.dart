@@ -8,6 +8,7 @@ import 'package:ollama_dart/ollama_dart.dart' as ollama;
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 import '../auth/auth.dart';
+import '../claude_code/claude_code_service.dart';
 import '../models/models.dart';
 import 'llm_response.dart';
 
@@ -34,6 +35,58 @@ class LLMService {
     String? systemPrompt,
   })?
   embeddedStreamHandler;
+
+  /// Optional override delegate for non-streaming `LlmProvider.claudeCode` execution.
+  static Future<LLMResponse> Function({
+    required LlmConfig config,
+    required List<ChatMessage> messages,
+    required List<MCPTool> tools,
+    String? systemPrompt,
+  })?
+  claudeCodeHandler;
+
+  /// Optional override delegate for streaming `LlmProvider.claudeCode` execution.
+  static Stream<LLMStreamChunk> Function({
+    required LlmConfig config,
+    required List<ChatMessage> messages,
+    required List<MCPTool> tools,
+    String? systemPrompt,
+  })?
+  claudeCodeStreamHandler;
+
+  static final List<void Function(ClaudeCodeEvent)> _claudeCodeEventListeners =
+      [];
+
+  /// Registers a listener to receive live [ClaudeCodeEvent] telemetry (such as
+  /// rate limits, active model, and token usage) emitted while [LLMService]
+  /// runs `LlmProvider.claudeCode` completions.
+  static void addClaudeCodeEventListener(
+    void Function(ClaudeCodeEvent) listener,
+  ) {
+    if (!_claudeCodeEventListeners.contains(listener)) {
+      _claudeCodeEventListeners.add(listener);
+    }
+  }
+
+  /// Removes a previously registered [ClaudeCodeEvent] listener.
+  static void removeClaudeCodeEventListener(
+    void Function(ClaudeCodeEvent) listener,
+  ) {
+    _claudeCodeEventListeners.remove(listener);
+  }
+
+  /// Dispatches a [ClaudeCodeEvent] to all registered listeners without letting
+  /// listener failures interrupt active generation streams.
+  static void dispatchClaudeCodeEvent(ClaudeCodeEvent event) {
+    final snapshot = List<void Function(ClaudeCodeEvent)>.of(
+      _claudeCodeEventListeners,
+    );
+    for (final listener in snapshot) {
+      try {
+        listener(event);
+      } catch (_) {}
+    }
+  }
 
   /// Optional factory for creating underlying [http.Client] instances used by
   /// LLM adapters (e.g. to route Flutter Web requests through a same-origin
@@ -279,6 +332,29 @@ class LLMService {
     const requestTimeout = Duration(seconds: 10);
 
     try {
+      if (provider == LlmProvider.claudeCode) {
+        if (ClaudeCodeService.isSupportedOnCurrentPlatform) {
+          final svc = ClaudeCodeService(
+            initialConfig: ClaudeCodeConfig.fromLlmConfig(config),
+          );
+          try {
+            await svc.probeCli(
+              customPath: config.claudeCliPath.trim().isNotEmpty
+                  ? config.claudeCliPath.trim()
+                  : null,
+            );
+            final discovered = svc.models
+                .map((m) => m.model.trim())
+                .where((v) => v.isNotEmpty)
+                .toList();
+            if (discovered.isNotEmpty) return discovered;
+          } finally {
+            await svc.dispose();
+          }
+        }
+        return kFallbackClaudeModels.map((m) => m.model).toList();
+      }
+
       final oauthToken = await _resolveOAuthBearerToken(config);
       if (provider == LlmProvider.ollama) {
         final base = (baseUrl.isEmpty ? 'http://localhost:11434' : baseUrl)
@@ -408,6 +484,30 @@ class LLMService {
         return await _generateMistral(config, messages, tools, systemPrompt);
       case LlmProvider.claude:
         return await _generateAnthropic(config, messages, tools, systemPrompt);
+      case LlmProvider.claudeCode:
+        final handler = claudeCodeHandler;
+        if (handler != null) {
+          return await handler(
+            config: config,
+            messages: messages,
+            tools: tools,
+            systemPrompt: systemPrompt,
+          );
+        }
+        final buffer = StringBuffer();
+        LLMResponse? finalResp;
+        await for (final chunk in generateStream(
+          config: config,
+          messages: messages,
+          tools: tools,
+          systemPrompt: systemPrompt,
+        )) {
+          if (chunk.textDelta.isNotEmpty) buffer.write(chunk.textDelta);
+          if (chunk.isDone && chunk.finalResponse != null) {
+            finalResp = chunk.finalResponse;
+          }
+        }
+        return finalResp ?? LLMResponse(text: buffer.toString());
       case LlmProvider.gemini:
         return await _generateGemini(config, messages, tools, systemPrompt);
       case LlmProvider.ollama:
@@ -447,6 +547,18 @@ class LLMService {
         yield* _streamMistral(config, messages, tools, systemPrompt);
       case LlmProvider.claude:
         yield* _streamAnthropic(config, messages, tools, systemPrompt);
+      case LlmProvider.claudeCode:
+        final streamHandler = claudeCodeStreamHandler;
+        if (streamHandler != null) {
+          yield* streamHandler(
+            config: config,
+            messages: messages,
+            tools: tools,
+            systemPrompt: systemPrompt,
+          );
+        } else {
+          yield* _streamClaudeCode(config, messages, tools, systemPrompt);
+        }
       case LlmProvider.gemini:
         yield* _streamGemini(config, messages, tools, systemPrompt);
       case LlmProvider.ollama:
@@ -469,6 +581,229 @@ class LLMService {
           'LLM provider not configured or unsupported for streaming: ${config.provider}',
         );
     }
+  }
+
+  /// Formats [systemPrompt], [messages], and [tools] into a single-turn payload
+  /// suitable for [ClaudeCodeService.runCompletionStream]. Visible for testing.
+  static ({
+    String? systemPrompt,
+    String prompt,
+    List<({String mimeType, String base64Data})> images,
+  })
+  buildClaudeCodeCompletionInput({
+    required List<ChatMessage> messages,
+    required List<MCPTool> tools,
+    String? systemPrompt,
+  }) {
+    final sysBuffer = StringBuffer();
+    final trimmedSys = systemPrompt?.trim() ?? '';
+    if (trimmedSys.isNotEmpty) {
+      sysBuffer.writeln(trimmedSys);
+    }
+
+    final nonSystem = <ChatMessage>[];
+    for (final msg in messages) {
+      if (msg.role == ChatRole.system) {
+        final content = msg.content.trim();
+        if (content.isNotEmpty) {
+          if (sysBuffer.isNotEmpty) sysBuffer.writeln();
+          sysBuffer.writeln(content);
+        }
+      } else {
+        nonSystem.add(msg);
+      }
+    }
+
+    if (tools.isNotEmpty) {
+      if (sysBuffer.isNotEmpty) sysBuffer.writeln();
+      sysBuffer.writeln(
+        '### Available Host Tools\n'
+        'Built-in CLI tools are disabled in this session. When you need to call '
+        'one of the host tools below, emit one or more blocks in this exact format '
+        'and wait for the tool result:\n'
+        '<tool_call>\n'
+        '{"name": "<tool_name>", "arguments": {...}}\n'
+        '</tool_call>\n'
+        'Only use tool names listed below:\n',
+      );
+      for (final tool in tools) {
+        sysBuffer.writeln('- ${tool.name}: ${tool.description}');
+        sysBuffer.writeln('  Input schema: ${jsonEncode(tool.inputSchema)}');
+      }
+    }
+
+    final images = <({String mimeType, String base64Data})>[];
+    String extractMessageText(ChatMessage msg) {
+      final partsBuf = StringBuffer();
+      if (msg.content.trim().isNotEmpty) {
+        partsBuf.write(msg.content);
+      }
+      final atts = msg.attachments;
+      if (atts != null) {
+        for (final att in atts) {
+          final bytes = att.bytes;
+          if (bytes != null &&
+              bytes.isNotEmpty &&
+              att.mimeType.toLowerCase().startsWith('image/')) {
+            images.add((
+              mimeType: att.mimeType,
+              base64Data: base64Encode(bytes),
+            ));
+          }
+        }
+      }
+      final parts = msg.parts;
+      if (parts != null) {
+        for (final part in parts) {
+          if (part is ImagePart) {
+            final b64 = (part.base64 != null && part.base64!.trim().isNotEmpty)
+                ? part.base64!.trim()
+                : (part.bytes != null && part.bytes!.isNotEmpty
+                    ? base64Encode(part.bytes!)
+                    : '');
+            if (b64.isNotEmpty) {
+              images.add((mimeType: part.mimeType, base64Data: b64));
+            }
+          } else if (part is DocumentPart) {
+            final docText = part.textContent?.trim() ?? '';
+            if (docText.isNotEmpty) {
+              if (partsBuf.isNotEmpty) partsBuf.write('\n\n');
+              partsBuf.write('[Attached File: ${part.fileName}]\n$docText');
+            }
+          }
+        }
+      }
+      return partsBuf.toString();
+    }
+
+    final String prompt;
+    if (nonSystem.length == 1 && nonSystem.first.role == ChatRole.user) {
+      prompt = extractMessageText(nonSystem.first);
+    } else {
+      final transcript = StringBuffer();
+      for (final msg in nonSystem) {
+        if (transcript.isNotEmpty) transcript.writeln('\n');
+        switch (msg.role) {
+          case ChatRole.user:
+            transcript.write('User:\n${extractMessageText(msg)}');
+          case ChatRole.assistant:
+            if (msg.type == MessageType.toolCall && msg.toolName != null) {
+              final callJson = jsonEncode({
+                'name': msg.toolName,
+                'arguments': msg.toolArguments ?? const <String, dynamic>{},
+              });
+              transcript.write(
+                'Assistant:\n<tool_call>\n$callJson\n</tool_call>',
+              );
+            } else {
+              transcript.write('Assistant:\n${extractMessageText(msg)}');
+            }
+          case ChatRole.tool:
+            final name = (msg.toolName ?? 'tool').trim();
+            transcript.write('Tool Result ($name):\n${msg.content}');
+          case ChatRole.system:
+            break;
+        }
+      }
+      prompt = transcript.toString();
+    }
+
+    final finalSys = sysBuffer.toString().trim();
+    return (
+      systemPrompt: finalSys.isNotEmpty ? finalSys : null,
+      prompt: prompt,
+      images: images,
+    );
+  }
+
+  static Stream<LLMStreamChunk> _streamClaudeCode(
+    LlmConfig config,
+    List<ChatMessage> messages,
+    List<MCPTool> tools,
+    String? systemPrompt,
+  ) async* {
+    final input = buildClaudeCodeCompletionInput(
+      messages: messages,
+      tools: tools,
+      systemPrompt: systemPrompt,
+    );
+    final textBuffer = StringBuffer();
+    bool sawThinking = false;
+    bool hasUsage = false;
+    int totalPromptTokens = 0;
+    int totalCompletionTokens = 0;
+    int totalAllTokens = 0;
+
+    final stream = ClaudeCodeService.runCompletionStream(
+      config: config,
+      prompt: input.prompt,
+      systemPrompt: input.systemPrompt,
+      images: input.images,
+    ).timeout(
+      config.timeout,
+      onTimeout: (sink) => sink.addError(
+        TimeoutException(
+          'Claude Code CLI timed out after ${config.timeout.inSeconds}s.',
+        ),
+      ),
+    );
+
+    await for (final event in stream) {
+      dispatchClaudeCodeEvent(event);
+      switch (event) {
+        case ClaudeChunkEvent(:final text):
+          if (text.isNotEmpty) {
+            textBuffer.write(text);
+            yield LLMStreamChunk(textDelta: text);
+          }
+        case ClaudeStatusEvent(:final message):
+          final lower = message.toLowerCase();
+          if (lower.contains('think') || lower.contains('reason')) {
+            sawThinking = true;
+          }
+          yield LLMStreamChunk(textDelta: '', statusMessage: message);
+        case ClaudeUsageEvent(
+            :final promptTokens,
+            :final completionTokens,
+            :final totalTokens,
+          ):
+          hasUsage = true;
+          totalPromptTokens += promptTokens;
+          totalCompletionTokens += completionTokens;
+          totalAllTokens += totalTokens;
+        case ClaudeErrorEvent(:final message):
+          throw Exception(message);
+        case ClaudeDoneEvent():
+          break;
+        default:
+          break;
+      }
+      if (event is ClaudeDoneEvent) break;
+    }
+
+    final rawText = textBuffer.toString();
+    final extracted = tools.isNotEmpty
+        ? extractTextualToolCalls(rawText, tools)
+        : (toolCalls: const <LLMToolCall>[], cleanedText: rawText);
+    yield LLMStreamChunk(
+      textDelta: '',
+      isDone: true,
+      finalResponse: LLMResponse(
+        text: extracted.cleanedText,
+        toolCalls: extracted.toolCalls,
+        usage: hasUsage
+            ? LLMUsage(
+                promptTokens: totalPromptTokens,
+                completionTokens: totalCompletionTokens,
+                totalTokens: totalAllTokens > 0
+                    ? totalAllTokens
+                    : totalPromptTokens + totalCompletionTokens,
+              )
+            : null,
+        finishReason: extracted.toolCalls.isNotEmpty ? 'tool_calls' : 'stop',
+        hadReasoning: sawThinking,
+      ),
+    );
   }
 
   /// Builds OpenAI chat messages with system prompt normalization. Visible for testing.
@@ -1399,7 +1734,11 @@ class LLMService {
             lastFinishReason = chunkFinish;
           }
 
-          if (choice.delta.hasReasoningContent) {
+          final reasoningText = choice.delta.hasReasoningContent
+              ? (choice.delta.reasoningContent?.trim() ?? '')
+              : '';
+          final isHypuraStatus = reasoningText.startsWith('[Hypura]');
+          if (choice.delta.hasReasoningContent && !isHypuraStatus) {
             sawReasoningContent = true;
           }
 
@@ -1419,6 +1758,15 @@ class LLMService {
                 }
               }
             }
+          } else if (isHypuraStatus) {
+            lastHeartbeatAt = DateTime.now();
+            yield LLMStreamChunk(
+              textDelta: '',
+              statusMessage: reasoningText.replaceFirst(
+                RegExp(r'^\[Hypura\]\s*'),
+                '',
+              ),
+            );
           } else if (choice.delta.hasReasoningContent) {
             final now = DateTime.now();
             if (lastHeartbeatAt == null ||

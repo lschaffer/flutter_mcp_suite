@@ -299,21 +299,36 @@ class _AgentInspectorState extends State<AgentInspector> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: widget.controller.isGenerating
-                        ? Colors.green
-                        : Colors.grey,
-                    shape: BoxShape.circle,
-                  ),
+                Builder(
+                  builder: (_) {
+                    final hasLiveStatus =
+                        widget.controller.streamingStatus != null &&
+                        widget.controller.streamingStatus!.isNotEmpty;
+                    final isActive =
+                        widget.controller.isGenerating || hasLiveStatus;
+                    return Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: isActive ? Colors.green : Colors.grey,
+                        shape: BoxShape.circle,
+                      ),
+                    );
+                  },
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  widget.controller.isGenerating ? 'Processing' : 'Idle',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: Colors.grey,
+                Flexible(
+                  child: Text(
+                    (widget.controller.isGenerating ||
+                            (widget.controller.streamingStatus != null &&
+                                widget.controller.streamingStatus!.isNotEmpty))
+                        ? (widget.controller.streamingStatus ?? 'Processing')
+                        : 'Idle',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: Colors.grey,
+                    ),
                   ),
                 ),
                 if (widget.onClose != null || Navigator.of(context).canPop()) ...[
@@ -342,6 +357,10 @@ class _AgentInspectorState extends State<AgentInspector> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (config.provider == LlmProvider.claudeCode) ...[
+                    _buildClaudeUsageInspectorSection(context, theme, config),
+                    const SizedBox(height: 16),
+                  ] else ...[
                   // Active Model Card
                   Card(
                     elevation: 0,
@@ -653,6 +672,7 @@ class _AgentInspectorState extends State<AgentInspector> {
                     ],
                   ),
                   const SizedBox(height: 16),
+                  ],
 
                   // Live Execution Logs
                   Row(
@@ -842,6 +862,235 @@ class _AgentInspectorState extends State<AgentInspector> {
         ],
       ),
     ),
+    );
+  }
+
+  Widget _buildClaudeUsageInspectorSection(
+    BuildContext context,
+    ThemeData theme,
+    LlmConfig config,
+  ) {
+    final rate = widget.controller.claudeRateLimit;
+    final fiveHour = rate?.fiveHour;
+    final sevenDay = rate?.sevenDay;
+    final activeModel = widget.controller.claudeActiveModel ??
+        (config.model.isNotEmpty ? config.model : 'default');
+    final totalTok = widget.controller.claudeTotalTokens;
+    final toolsCount = widget.controller.claudeToolsCount;
+    final isBusy = widget.controller.isGenerating;
+    final fivePct = fiveHour?.percent;
+    final sevenPct = sevenDay?.percent;
+
+    String formatTime(int? epochSecs, {bool includeWeekday = false}) {
+      if (epochSecs == null) return 'Waiting for CLI telemetry';
+      final dt = DateTime.fromMillisecondsSinceEpoch(epochSecs * 1000).toLocal();
+      final hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+      final minute = dt.minute.toString().padLeft(2, '0');
+      final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+      if (!includeWeekday) return 'Resets at $hour12:$minute $ampm';
+      const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      return 'Resets ${days[dt.weekday - 1]} ${hour12.toString().padLeft(2, '0')}:$minute $ampm';
+    }
+
+    Color barColor(int pct) {
+      if (pct >= 85) return Colors.redAccent;
+      if (pct >= 65) return Colors.orange;
+      return const Color(0xFF14B8A6);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Compact status pills mirroring cli.vs / cli.vscode header
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _inspectorPill(
+              label: '5h: ${fivePct ?? 0}%',
+              color: const Color(0xFF38BDF8),
+              icon: Icons.bolt,
+            ),
+            _inspectorPill(
+              label: '$totalTok tok',
+              color: const Color(0xFF2DD4BF),
+            ),
+            _inspectorPill(
+              label: '$toolsCount tools',
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            _inspectorPill(
+              label: isBusy ? 'Working...' : 'Idle',
+              color: isBusy ? Colors.orange : Colors.green,
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Active Model',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: Colors.grey,
+                    fontSize: 11,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  activeModel,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    fontFamily: 'monospace',
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(
+              color: const Color(0xFF0D9488).withValues(alpha: 0.4),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Claude Usage Limits (Pro / Max)',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: const Color(0xFF14B8A6),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // 5-Hour Session Window
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      '5-Hour Session Window',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      fivePct != null ? '$fivePct%' : '—',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: (fiveHour?.utilization ?? 0.0).clamp(0.0, 1.0),
+                    color: barColor(fivePct ?? 0),
+                    backgroundColor: theme.colorScheme.outlineVariant
+                        .withValues(alpha: 0.25),
+                    minHeight: 5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  formatTime(fiveHour?.resetsAt),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: 10.5,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // Weekly Limit (7 Days)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Weekly Limit (7 Days)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      sevenPct != null ? '$sevenPct%' : '—',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: (sevenDay?.utilization ?? 0.0).clamp(0.0, 1.0),
+                    color: barColor(sevenPct ?? 0),
+                    backgroundColor: theme.colorScheme.outlineVariant
+                        .withValues(alpha: 0.25),
+                    minHeight: 5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  formatTime(sevenDay?.resetsAt, includeWeekday: true),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: 10.5,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _inspectorPill({
+    required String label,
+    required Color color,
+    IconData? icon,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 3),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

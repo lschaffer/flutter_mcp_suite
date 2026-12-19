@@ -1,3 +1,8 @@
+## 1.5.39
+
+* **Synchronized Suite & Runtime Upgrade**:
+  * Upgraded `llamadart` (`^0.32.0`), `dart_mcp_core` (`^1.5.30`), and `flutter_ui_mcp_core` (`^1.5.36`) with live Hypura prefill progress streaming and desktop-only Local Claude Code CLI provider support.
+
 ## 1.5.38
 
 * **Synchronized Suite Upgrade**:

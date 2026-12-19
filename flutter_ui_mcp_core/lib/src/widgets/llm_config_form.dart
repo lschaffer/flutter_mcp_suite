@@ -1,10 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
+import '../../playground_controller.dart';
 import '../services/flutter_token_store.dart';
 import '../services/foundry/foundry_process.dart';
 import '../services/model_pricing_service.dart';
 import '../services/embedded_llm/embedded_llm_driver.dart';
+import 'claude_code_config_panel.dart';
 import 'embedded_llm/embedded_model_picker_widget.dart';
 import 'sso_login_dialog.dart';
 
@@ -24,6 +26,14 @@ class LlmConfigForm extends StatefulWidget {
   final OAuthProviderConfig? oauthConfig;
   final OAuthService? oauthService;
   final Future<bool> Function(Uri uri)? onLaunchUrl;
+  final TextEditingController? reasoningEffortCtrl;
+  final TextEditingController? claudeCliPathCtrl;
+  final TextEditingController? claudeAdditionalDirsCtrl;
+  final String claudePermissionMode;
+  final ValueChanged<String>? onClaudePermissionModeChanged;
+  final bool shareTealKitMcp;
+  final ValueChanged<bool>? onShareTealKitMcpChanged;
+  final PlaygroundController? controller;
 
   const LlmConfigForm({
     super.key,
@@ -39,6 +49,14 @@ class LlmConfigForm extends StatefulWidget {
     this.oauthConfig,
     this.oauthService,
     this.onLaunchUrl,
+    this.reasoningEffortCtrl,
+    this.claudeCliPathCtrl,
+    this.claudeAdditionalDirsCtrl,
+    this.claudePermissionMode = 'default',
+    this.onClaudePermissionModeChanged,
+    this.shareTealKitMcp = false,
+    this.onShareTealKitMcpChanged,
+    this.controller,
   });
 
   /// Returns the default base endpoint URL for hosted providers with a fixed
@@ -56,6 +74,7 @@ class LlmConfigForm extends StatefulWidget {
       case LlmProvider.ollama:
       case LlmProvider.openaiCompatible:
       case LlmProvider.embedded:
+      case LlmProvider.claudeCode:
       case LlmProvider.none:
         return '';
     }
@@ -86,6 +105,19 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
   final Set<String> _pendingPriceFetches = {};
   StoredTokens? _ssoTokens;
   bool _checkingSsoStatus = false;
+  TextEditingController? _localReasoningEffortCtrl;
+  TextEditingController? _localClaudeCliPathCtrl;
+  TextEditingController? _localClaudeAdditionalDirsCtrl;
+
+  TextEditingController get _effectiveReasoningEffortCtrl =>
+      widget.reasoningEffortCtrl ??
+      (_localReasoningEffortCtrl ??= TextEditingController());
+  TextEditingController get _effectiveClaudeCliPathCtrl =>
+      widget.claudeCliPathCtrl ??
+      (_localClaudeCliPathCtrl ??= TextEditingController());
+  TextEditingController get _effectiveClaudeAdditionalDirsCtrl =>
+      widget.claudeAdditionalDirsCtrl ??
+      (_localClaudeAdditionalDirsCtrl ??= TextEditingController());
 
   final Map<LlmProvider, List<String>> _defaultModels = const {
     LlmProvider.openai: [
@@ -166,6 +198,9 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
   void dispose() {
     widget.modelCtrl.removeListener(_onModelCtrlChanged);
     widget.baseUrlCtrl.removeListener(_onBaseUrlChanged);
+    _localReasoningEffortCtrl?.dispose();
+    _localClaudeCliPathCtrl?.dispose();
+    _localClaudeAdditionalDirsCtrl?.dispose();
     super.dispose();
   }
 
@@ -752,8 +787,15 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.linux);
     final availableProviders = LlmProvider.values.where((p) {
       if (p == LlmProvider.embedded && !EmbeddedLlmRegistry.isAvailable) {
+        return false;
+      }
+      if (p == LlmProvider.claudeCode && !isDesktop) {
         return false;
       }
       return true;
@@ -808,7 +850,8 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
         ),
         const SizedBox(height: 12),
         if (widget.provider != LlmProvider.none &&
-            widget.provider != LlmProvider.embedded) ...[
+            widget.provider != LlmProvider.embedded &&
+            widget.provider != LlmProvider.claudeCode) ...[
           // Base Endpoint Url
           if (showBaseUrl) ...[
             TextFormField(
@@ -1069,6 +1112,19 @@ class _LlmConfigFormState extends State<LlmConfigForm> {
             ],
           ),
           const SizedBox(height: 12),
+        ],
+        if (effectiveProvider == LlmProvider.claudeCode) ...[
+          ClaudeCodeConfigPanel(
+            modelCtrl: widget.modelCtrl,
+            reasoningEffortCtrl: _effectiveReasoningEffortCtrl,
+            claudeCliPathCtrl: _effectiveClaudeCliPathCtrl,
+            claudeAdditionalDirsCtrl: _effectiveClaudeAdditionalDirsCtrl,
+            claudePermissionMode: widget.claudePermissionMode,
+            onClaudePermissionModeChanged: widget.onClaudePermissionModeChanged,
+            shareTealKitMcp: widget.shareTealKitMcp,
+            onShareTealKitMcpChanged: widget.onShareTealKitMcpChanged,
+            controller: widget.controller,
+          ),
         ],
         if (effectiveProvider == LlmProvider.embedded &&
             EmbeddedLlmRegistry.isAvailable) ...[

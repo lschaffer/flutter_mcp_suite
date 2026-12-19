@@ -583,4 +583,195 @@ void main() {
       },
     );
   });
+
+  group('Todo #29: Hypura prefill progress streaming', () {
+    test(
+      'forwards [Hypura] reasoning_content lines immediately as statusMessage without polluting textDelta or hadReasoning',
+      () async {
+        final ssePayload = '${[
+          'data: ${jsonEncode({
+                'id': 'chatcmpl-hyp-1',
+                'object': 'chat.completion.chunk',
+                'created': 1766143000,
+                'model': 'qwen4-35b-a3b-q4_k_m',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {
+                      'reasoning_content':
+                          '[Hypura] Prefill: 10240/40863 tokens (25%, 59.8 tok/s, ETA ~8m 32s)\n',
+                    },
+                    'finish_reason': null,
+                  },
+                ],
+              })}',
+          'data: ${jsonEncode({
+                'id': 'chatcmpl-hyp-2',
+                'object': 'chat.completion.chunk',
+                'created': 1766143000,
+                'model': 'qwen4-35b-a3b-q4_k_m',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {
+                      'reasoning_content':
+                          '[Hypura] Restored 34686 cached prefix tokens — prefilling 1208 new tokens...\n',
+                    },
+                    'finish_reason': null,
+                  },
+                ],
+              })}',
+          'data: ${jsonEncode({
+                'id': 'chatcmpl-hyp-3',
+                'object': 'chat.completion.chunk',
+                'created': 1766143001,
+                'model': 'qwen4-35b-a3b-q4_k_m',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {'content': 'Hello!'},
+                    'finish_reason': null,
+                  },
+                ],
+              })}',
+          'data: ${jsonEncode({
+                'id': 'chatcmpl-hyp-4',
+                'object': 'chat.completion.chunk',
+                'created': 1766143002,
+                'model': 'qwen4-35b-a3b-q4_k_m',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': <String, dynamic>{},
+                    'finish_reason': 'stop',
+                  },
+                ],
+              })}',
+          'data: [DONE]',
+        ].join('\n\n')}\n\n';
+
+        LLMService.httpClientFactory = () => _FakeStreamHttpClient((_) async {
+              return http.StreamedResponse(
+                Stream.value(utf8.encode(ssePayload)),
+                200,
+                headers: {'content-type': 'text/event-stream'},
+              );
+            });
+
+        const config = LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          model: 'qwen4-35b-a3b-q4_k_m',
+          apiKey: '',
+          useStreaming: true,
+        );
+
+        final chunks = await LLMService.generateStream(
+          config: config,
+          messages: [
+            ChatMessage(
+              id: 'u1',
+              role: ChatRole.user,
+              content: 'Hi',
+              timestamp: DateTime.now(),
+            ),
+          ],
+          tools: const [],
+        ).toList();
+
+        final statusChunks = chunks
+            .where((c) => c.statusMessage != null && c.statusMessage!.isNotEmpty)
+            .toList();
+        expect(statusChunks, hasLength(2));
+        expect(
+          statusChunks[0].statusMessage,
+          equals('Prefill: 10240/40863 tokens (25%, 59.8 tok/s, ETA ~8m 32s)'),
+        );
+        expect(statusChunks[0].textDelta, isEmpty);
+        expect(
+          statusChunks[1].statusMessage,
+          equals(
+            'Restored 34686 cached prefix tokens — prefilling 1208 new tokens...',
+          ),
+        );
+        expect(statusChunks[1].textDelta, isEmpty);
+
+        final done = chunks.lastWhere((c) => c.isDone);
+        expect(done.finalResponse?.text, equals('Hello!'));
+        expect(done.finalResponse?.hadReasoning, isFalse);
+      },
+    );
+
+    test(
+      'keeps throttled Model reasoning status and sets hadReasoning for normal reasoning_content',
+      () async {
+        final ssePayload = '${[
+          'data: ${jsonEncode({
+                'id': 'chatcmpl-rsn-1',
+                'object': 'chat.completion.chunk',
+                'created': 1766143000,
+                'model': 'reasoner',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {'reasoning_content': 'Thinking deeply...'},
+                    'finish_reason': null,
+                  },
+                ],
+              })}',
+          'data: ${jsonEncode({
+                'id': 'chatcmpl-rsn-2',
+                'object': 'chat.completion.chunk',
+                'created': 1766143001,
+                'model': 'reasoner',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {'content': 'Answer.'},
+                    'finish_reason': 'stop',
+                  },
+                ],
+              })}',
+          'data: [DONE]',
+        ].join('\n\n')}\n\n';
+
+        LLMService.httpClientFactory = () => _FakeStreamHttpClient((_) async {
+              return http.StreamedResponse(
+                Stream.value(utf8.encode(ssePayload)),
+                200,
+                headers: {'content-type': 'text/event-stream'},
+              );
+            });
+
+        const config = LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          baseUrl: 'http://127.0.0.1:8081/v1',
+          model: 'reasoner',
+          apiKey: '',
+          useStreaming: true,
+        );
+
+        final chunks = await LLMService.generateStream(
+          config: config,
+          messages: [
+            ChatMessage(
+              id: 'u1',
+              role: ChatRole.user,
+              content: 'Think',
+              timestamp: DateTime.now(),
+            ),
+          ],
+          tools: const [],
+        ).toList();
+
+        expect(
+          chunks.any((c) => c.statusMessage == 'Model reasoning...'),
+          isTrue,
+        );
+        final done = chunks.lastWhere((c) => c.isDone);
+        expect(done.finalResponse?.text, equals('Answer.'));
+        expect(done.finalResponse?.hadReasoning, isTrue);
+      },
+    );
+  });
 }

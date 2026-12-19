@@ -159,6 +159,7 @@ class McpA2uiChatController extends ChangeNotifier {
 
   bool _isGenerating = false;
   bool _cancelled = false;
+  String? _streamingStatus;
   List<mp.MessageAttachment>? _pendingAttachments;
 
   /// The active A2UI [MessageProcessor].
@@ -172,6 +173,19 @@ class McpA2uiChatController extends ChangeNotifier {
 
   /// Whether the assistant is currently generating.
   bool get isGenerating => _isGenerating;
+
+  /// Live server-side streaming status (e.g. Hypura prefill progress or
+  /// model reasoning heartbeat) emitted before the first content token.
+  String? get streamingStatus => _streamingStatus;
+
+  void _setStreamingStatus(String? status) {
+    final normalized =
+        (status != null && status.trim().isNotEmpty) ? status.trim() : null;
+    if (_streamingStatus == normalized) return;
+    _streamingStatus = normalized;
+    _playgroundController?.updateStreamingStatus(normalized);
+    notifyListeners();
+  }
 
   /// Whether the current generation was cancelled.
   bool get isCancelled => _cancelled;
@@ -267,10 +281,13 @@ class McpA2uiChatController extends ChangeNotifier {
     if (_isGenerating) return;
     _isGenerating = true;
     _cancelled = false;
+    _setStreamingStatus(null);
     notifyListeners();
 
     final atts = _pendingAttachments;
     _pendingAttachments = null;
+
+    try {
 
     // Process attachments
     String effectivePrompt = userText;
@@ -356,7 +373,13 @@ class McpA2uiChatController extends ChangeNotifier {
         await for (final chunk in stream) {
           if (_cancelled) break;
 
+          if (chunk.statusMessage != null &&
+              chunk.statusMessage!.isNotEmpty) {
+            _setStreamingStatus(chunk.statusMessage);
+          }
+
           if (chunk.textDelta.isNotEmpty) {
+            _setStreamingStatus(null);
             responseBuffer.write(chunk.textDelta);
             final cleanText = _sanitizeAssistantText(responseBuffer.toString());
             final idx = _entries.indexWhere((e) => e.id == assistantEntryId);
@@ -371,6 +394,7 @@ class McpA2uiChatController extends ChangeNotifier {
           }
 
           if (chunk.isDone && chunk.finalResponse != null) {
+            _setStreamingStatus(null);
             requestedToolCalls.addAll(chunk.finalResponse!.toolCalls);
           }
         }
@@ -419,7 +443,7 @@ class McpA2uiChatController extends ChangeNotifier {
             );
           }
         } else if (idx != -1) {
-          if (hasNewSurface) {
+          if (hasNewSurface || requestedToolCalls.isNotEmpty) {
             _entries.removeAt(idx);
           } else {
             _entries[idx] = A2uiChatEntry(
@@ -504,9 +528,11 @@ class McpA2uiChatController extends ChangeNotifier {
         forceNoToolsNextTurn = true;
       }
     }
-
-    _isGenerating = false;
-    notifyListeners();
+    } finally {
+      _setStreamingStatus(null);
+      _isGenerating = false;
+      notifyListeners();
+    }
   }
 
   static dynamic _canonicalizeJsonValue(dynamic value) {
@@ -605,11 +631,16 @@ class McpA2uiChatController extends ChangeNotifier {
       final parts = _expressParser.unwrap(text);
       for (final part in parts) {
         if (part is a2ui_agent.RawA2uiPart && part.a2uiRaw.trim().isNotEmpty) {
+          final surfaceIdRemap = <String, String>{};
           try {
             final messages = _expressParser.compile(part.a2uiRaw);
             for (final msg in messages) {
-              _processDecodedPayload(Map<String, dynamic>.from(msg.toJson()));
-              processedAny = true;
+              if (_processDecodedPayload(
+                Map<String, dynamic>.from(msg.toJson()),
+                surfaceIdRemap: surfaceIdRemap,
+              )) {
+                processedAny = true;
+              }
             }
           } catch (e) {
             _playgroundController?.addMessage(
@@ -624,8 +655,9 @@ class McpA2uiChatController extends ChangeNotifier {
             // Fall back to JSON extraction if the model put raw JSON inside <a2ui>
             final fallbackObjs = extractJsonObjects(part.a2uiRaw);
             for (final obj in fallbackObjs) {
-              _processDecodedPayload(obj);
-              processedAny = true;
+              if (_processDecodedPayload(obj, surfaceIdRemap: surfaceIdRemap)) {
+                processedAny = true;
+              }
             }
           }
         }
@@ -646,16 +678,22 @@ class McpA2uiChatController extends ChangeNotifier {
     }
 
     for (final block in rawBlocks) {
+      final surfaceIdRemap = <String, String>{};
       try {
         final decoded = jsonDecode(block);
         if (decoded is Map<String, dynamic>) {
-          _processDecodedPayload(decoded);
-          processedAny = true;
+          if (_processDecodedPayload(decoded, surfaceIdRemap: surfaceIdRemap)) {
+            processedAny = true;
+          }
         } else if (decoded is List) {
           for (final item in decoded) {
             if (item is Map<String, dynamic>) {
-              _processDecodedPayload(item);
-              processedAny = true;
+              if (_processDecodedPayload(
+                item,
+                surfaceIdRemap: surfaceIdRemap,
+              )) {
+                processedAny = true;
+              }
             }
           }
         }
@@ -663,22 +701,27 @@ class McpA2uiChatController extends ChangeNotifier {
         // Block might contain concatenated JSON objects
         final objects = extractJsonObjects(block);
         for (final obj in objects) {
-          _processDecodedPayload(obj);
-          processedAny = true;
+          if (_processDecodedPayload(obj, surfaceIdRemap: surfaceIdRemap)) {
+            processedAny = true;
+          }
         }
       }
     }
 
     // 2. If no valid JSON found in code fences/tags, scan the entire text for JSON objects
     if (!processedAny) {
+      final surfaceIdRemap = <String, String>{};
       final objects = extractJsonObjects(text);
       for (final obj in objects) {
-        _processDecodedPayload(obj);
+        _processDecodedPayload(obj, surfaceIdRemap: surfaceIdRemap);
       }
     }
   }
 
-  void _processDecodedPayload(Map<String, dynamic> payload) {
+  bool _processDecodedPayload(
+    Map<String, dynamic> payload, {
+    Map<String, String>? surfaceIdRemap,
+  }) {
     try {
       // Normalize wire protocol version (A2UI wire version requires '1.0', rejecting 'v1.0')
       final rawVersion = payload['version']?.toString().trim();
@@ -763,6 +806,40 @@ class McpA2uiChatController extends ChangeNotifier {
             if (cid == null || cid.isEmpty || cid != _catalog.id) {
               cs['catalogId'] = _catalog.id;
             }
+            final sid = cs['surfaceId']?.toString().trim();
+            if (sid != null &&
+                sid.isNotEmpty &&
+                _processor.model.getSurface(sid) != null) {
+              final uniqueId =
+                  '${sid}_${DateTime.now().millisecondsSinceEpoch}_${_newId().substring(0, 4)}';
+              surfaceIdRemap?[sid] = uniqueId;
+              cs['surfaceId'] = uniqueId;
+            }
+            if (cs['components'] is List) {
+              for (final item in cs['components'] as List) {
+                if (item is Map<String, dynamic>) {
+                  _sanitizeV1ComponentEnvelope(
+                    item,
+                    activeCatalogId: _catalog.id,
+                  );
+                }
+              }
+            }
+          }
+        }
+        if (surfaceIdRemap != null && surfaceIdRemap.isNotEmpty) {
+          for (final opKey in const [
+            'updateComponents',
+            'updateDataModel',
+            'deleteSurface',
+          ]) {
+            final op = payload[opKey];
+            if (op is Map<String, dynamic>) {
+              final sid = op['surfaceId']?.toString().trim();
+              if (sid != null && surfaceIdRemap.containsKey(sid)) {
+                op['surfaceId'] = surfaceIdRemap[sid];
+              }
+            }
           }
         }
         if (payload.containsKey('updateComponents')) {
@@ -776,10 +853,24 @@ class McpA2uiChatController extends ChangeNotifier {
           }
         }
         _processor.processMessages(payload);
+        return true;
       } else if (payload.containsKey('component')) {
         _applyDirectComponent(payload);
+        return true;
       }
-    } catch (_) {}
+      return false;
+    } catch (e) {
+      _playgroundController?.addMessage(
+        mp.ChatMessage(
+          id: _newId(),
+          content: '[A2UI Process Error] $e',
+          role: mp.ChatRole.system,
+          timestamp: DateTime.now(),
+          type: mp.MessageType.log,
+        ),
+      );
+      return false;
+    }
   }
 
   /// Sanitizes component envelope keys for `a2ui_core` 0.8.0+ v1.0 validation:
@@ -857,7 +948,7 @@ class McpA2uiChatController extends ChangeNotifier {
   }
 
   static final RegExp _a2uiJsonBlockRegex = RegExp(
-    r'<a2ui(?:\s[^>]*)?>[\s\S]*?</a2ui\s*>|```(?:json|a2ui)?\s*[\s\S]*?```|<a2ui-json>[\s\S]*?</a2ui-json>|\{\s*"version"\s*:\s*"v?[0-9\.]+"[\s\S]*\}|,\s*\{\s*"id"\s*:[\s\S]*\}|\{\s*"id"\s*:[\s\S]*?"component"[\s\S]*?\}|\{\s*"component"\s*:[\s\S]*?\}',
+    r'<tool_call\b[^>]*>[\s\S]*?</tool_call\s*>|<a2ui(?:\s[^>]*)?>[\s\S]*?</a2ui\s*>|```(?:json|a2ui)?\s*[\s\S]*?```|<a2ui-json>[\s\S]*?</a2ui-json>|\{\s*"version"\s*:\s*"v?[0-9\.]+"[\s\S]*\}|,\s*\{\s*"id"\s*:[\s\S]*\}|\{\s*"id"\s*:[\s\S]*?"component"[\s\S]*?\}|\{\s*"component"\s*:[\s\S]*?\}',
     caseSensitive: false,
   );
 
@@ -866,9 +957,12 @@ class McpA2uiChatController extends ChangeNotifier {
 
   static String _sanitizeAssistantText(String raw) {
     String cleaned = raw;
-    // Strip closed A2UI Express and JSON blocks first
+    // Strip closed A2UI Express, tool_call, and JSON blocks first
     cleaned = cleaned.replaceAll(_a2uiJsonBlockRegex, '');
     // Strip in-progress code blocks and tags during streaming
+    final unclosedToolCallTag =
+        RegExp(r'<tool_call\b[^>]*>[\s\S]*$', caseSensitive: false);
+    cleaned = cleaned.replaceAll(unclosedToolCallTag, '');
     final unclosedExpressTag =
         RegExp(r'<a2ui(?:\s[^>]*)?>[\s\S]*$', caseSensitive: false);
     cleaned = cleaned.replaceAll(unclosedExpressTag, '');
@@ -981,6 +1075,9 @@ class McpA2uiChatController extends ChangeNotifier {
           buffer.writeln(
             'Prefer these custom domain components whenever applicable: ${customNames.join(', ')}.',
           );
+          buffer.writeln(
+            'Use a unique surface ID (e.g. surface("weather_chart"), surface("results")) when rendering a new widget in a follow-up turn.',
+          );
         }
         return buffer.toString();
       } catch (_) {
@@ -1032,6 +1129,7 @@ class McpA2uiChatController extends ChangeNotifier {
   /// Cancels any active generation in progress.
   void stopGeneration() {
     _cancelled = true;
+    _setStreamingStatus(null);
     _isGenerating = false;
     notifyListeners();
   }
@@ -1041,6 +1139,7 @@ class McpA2uiChatController extends ChangeNotifier {
 
   /// Clears the chat conversation and all active surfaces.
   void clearChat() {
+    _setStreamingStatus(null);
     _entries.clear();
     _conversationHistory.clear();
     _knownSurfaces.clear();
