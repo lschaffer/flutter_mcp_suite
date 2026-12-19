@@ -668,9 +668,11 @@ When `PlaygroundController.attachmentTextExtractor` extracts text from an attach
 
 ## 29. `dart_mcp_core` & `flutter_ui_mcp_core` — Display Live Hypura Prefill Progress During Streaming (`reasoning_content` / `hypura_status`)
 
+**Code Recommendations:** See [`todo_src.md`](todo_src.md#section-29--live-hypura-prefill-progress-during-streaming-reasoning_content--hypura_status) for full drop-in snippets and Hypura SSE payload format.
+
 **Files:**
-- `dart_mcp_core/lib/src/llm/llm_service.dart` (lines 1285–1295)
-- `flutter_ui_mcp_core/lib/playground_controller.dart` (lines 2875–2920)
+- `dart_mcp_core/lib/src/llm/llm_service.dart` (lines 1402–1432)
+- `flutter_ui_mcp_core/lib/playground_controller.dart` (lines 2945–2987)
 - `flutter_ui_mcp_core/lib/src/widgets/chat_bubble.dart` (lines 208–215)
 - `flutter_ui_mcp_core/lib/src/widgets/agent_inspector.dart` (line 314, optional)
 
@@ -679,16 +681,17 @@ When running large-context prompts (e.g. 25K–45K tokens with 20+ tools) agains
 - Hypura streams real-time prefill progress over SSE on every chunk via:
   1. `delta.reasoning_content`: human-readable status lines prefixed with `[Hypura]`, e.g. `[Hypura] Prefill: 10240/40863 tokens (25%, 59.8 tok/s, ETA ~8m 32s)` or `[Hypura] Restored 34686 cached prefix tokens — prefilling 1208 new tokens...`.
   2. Top-level `hypura_status` JSON object (`phase`, `processed_tokens`, `total_tokens`, `reused_tokens`, `percent`, `tok_per_sec`, `elapsed_secs`, `eta_secs`) on progress and heartbeat chunks.
-- Currently in `dart_mcp_core/lib/src/llm/llm_service.dart` (lines 1285–1295), `choice.delta.hasReasoningContent` is detected, **but the actual text is discarded** and replaced with a hardcoded `statusMessage: 'Model reasoning...'` (throttled to `heartbeatInterval`).
-- In `flutter_ui_mcp_core/lib/playground_controller.dart` (lines 2893–2914), the streaming loop reads `chunk.textDelta` and `chunk.isDone` but **ignores `chunk.statusMessage`**, and `chat_bubble.dart` (lines 208–215) renders only `SteppedTypingIndicator()` with no status text until `message.content` becomes non-empty.
+- Currently in `dart_mcp_core/lib/src/llm/llm_service.dart` (lines 1402–1432), `choice.delta.hasReasoningContent` is detected, **but the actual text is discarded** and replaced with a hardcoded `statusMessage: 'Model reasoning...'` (throttled to `heartbeatInterval`), and `sawReasoningContent` is set to `true` unconditionally.
+- In `flutter_ui_mcp_core/lib/playground_controller.dart` (lines 2962–2983), the streaming loop reads `chunk.textDelta` and `chunk.isDone` but **ignores `chunk.statusMessage`**, and `chat_bubble.dart` (lines 208–215) renders only `SteppedTypingIndicator()` with no status text until `message.content` becomes non-empty.
 
-### Required Changes
-- [ ] **1. Forward Hypura progress lines in `dart_mcp_core` (`llm_service.dart` lines 1285–1295):**
-  - When `choice.delta.hasReasoningContent` is true, read `final reasoning = choice.delta.reasoningContent?.trim() ?? '';`.
-  - If `reasoning.startsWith('[Hypura]')`, yield `LLMStreamChunk(textDelta: '', statusMessage: reasoning.replaceFirst('[Hypura] ', ''))` immediately (resetting `lastHeartbeatAt = DateTime.now()`), keeping the existing throttled `'Model reasoning...'` fallback for normal model thinking tokens.
-  - Note: `agents_engine.dart` (lines 1464–1467) already logs and emits `AgentLogEvent(chunk.statusMessage!)`, so agent runs will automatically surface live prefill status.
-  - Optional enhancement: parse `hypura_status` inside `_OpenAiCompatiblePatchClient._patchSseLine` (lines 3556–3572) if structured progress bar telemetry (`percent`, `processed_tokens`, `total_tokens`, `eta_secs`) is needed on `LLMStreamChunk`.
-- [ ] **2. Track `streamingStatus` in `PlaygroundController` (`playground_controller.dart` lines 2875–2920):**
+### Required Changes (see [`todo_src.md`](todo_src.md))
+- [ ] **1. Forward Hypura progress lines in `dart_mcp_core` (`llm_service.dart` lines 1402–1432):**
+  - When `choice.delta.hasReasoningContent` is true, read `final reasoningText = choice.delta.reasoningContent?.trim() ?? '';` and check `isHypuraStatus = reasoningText.startsWith('[Hypura]')`.
+  - Only set `sawReasoningContent = true` when `!isHypuraStatus` so server prefill progress does not falsely trigger `hadReasoning` truncation warnings.
+  - When `isHypuraStatus`, yield `LLMStreamChunk(textDelta: '', statusMessage: reasoningText.replaceFirst('[Hypura] ', ''))` immediately (resetting `lastHeartbeatAt = DateTime.now()`), keeping the existing throttled `'Model reasoning...'` fallback for normal model thinking tokens.
+  - Note: `agents_engine.dart` already logs and emits `AgentLogEvent(chunk.statusMessage!)`, so agent runs will automatically surface live prefill status.
+  - Optional enhancement: parse `hypura_status` inside `_OpenAiCompatiblePatchClient._patchSseLine` if structured progress bar telemetry (`percent`, `processed_tokens`, `total_tokens`, `eta_secs`) is needed on `LLMStreamChunk`.
+- [ ] **2. Track `streamingStatus` in `PlaygroundController` (`playground_controller.dart` lines 2945–2987):**
   - Add `String? _streamingStatus;` and public getter `String? get streamingStatus => _streamingStatus;`.
   - Inside `await for (final chunk in LLMService.generateStream(...))`:
     - If `chunk.statusMessage != null && chunk.statusMessage!.isNotEmpty`: set `_streamingStatus = chunk.statusMessage;` and call `_notifyStreamingListeners();`.
