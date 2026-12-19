@@ -15,7 +15,7 @@ dependencies:
   dart_mcp_core: ^1.5.23
   flutter_ui_mcp_core: ^1.5.10
   json_schema_builder: ^0.1.7
-  material_ui: ^1.13.0
+  material_ui: ^1.14.0
 
 dependency_overrides:
   dart_mcp_core:

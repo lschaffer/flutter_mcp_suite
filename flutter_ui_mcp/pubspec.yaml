@@ -35,7 +35,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  material_ui: ^1.13.0
+  material_ui: ^1.14.0
   dart_mcp_core: ^1.5.29
   flutter_ui_mcp_core: ^1.5.35
   http: ^1.7.0
