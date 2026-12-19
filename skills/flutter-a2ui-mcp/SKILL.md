@@ -1,64 +1,49 @@
 ---
 name: flutter-a2ui-mcp
-description: Comprehensive guide for AI coding agents to integrate, architect, and use flutter_a2ui_mcp (Google A2UI standard with MCP tools and material_ui).
-version: 1.0.0
+description: Comprehensive guide for AI coding agents integrating flutter_a2ui_mcp (^1.2.20) — Google's A2UI 1.0 Express & JSON generative UI standard combined with MCP tools, material_ui (^1.14.0), live Hypura prefill status, colliding surface ID remapping, and Claude Code CLI compatibility. Replaces deprecated flutter_genui_mcp.
+version: 1.2.20
 author: lschaffer
 tags:
   - flutter
   - dart
   - a2ui
-  - genui
   - mcp
+  - generative-ui
   - agentic-ui
   - dynamic-surfaces
 ---
 
-# Flutter A2UI MCP Skill
+# `flutter_a2ui_mcp` Skill (`^1.2.20`)
 
-This skill equips AI coding agents (Claude Code, Cursor, Copilot, Antigravity, Gemini CLI, OpenClaw) with expert knowledge on integrating and utilizing **`flutter_a2ui_mcp`** — the modern Agent-to-User Interface (A2UI) standard combined with Model Context Protocol (MCP) tool execution in Flutter.
+Use this skill when building dynamic generative / agentic UI in Flutter with **`flutter_a2ui_mcp`** (modern successor to the discontinued `flutter_genui_mcp` / `genui` package).
 
----
+**Live WebAssembly Demo:** https://tealkit.dev/flutter_mcp_suite/flutter_a2ui_mcp
 
-## 🎯 When to Activate This Skill
-
-Activate this skill whenever the user or task involves:
-1. **Building Generative / Agentic UI in Flutter**: Dynamically rendering interactive forms, cards, charts, or dashboards generated on-the-fly by LLMs.
-2. **Using `flutter_a2ui_mcp`**: Configuring `A2uiMcpPlayground`, `McpA2uiChatController`, or `A2uiChatView`.
-3. **Migrating from `flutter_genui_mcp`**: Modernizing code from the discontinued `genui` package to Google's official `a2ui_flutter: ^0.3.0` and `a2ui_core: ^0.7.0` stack.
-4. **Creating Custom A2UI Catalogs**: Defining JSON schemas with `A2uiCatalogItemDefinition` and registering component builders with `A2uiCatalogRegistry`.
-5. **Connecting MCP Tools to Dynamic UI**: Creating `McpLocalTool` implementations that return data for dynamic A2UI surface synthesis.
-
----
-
-## 📦 Package Dependencies & Core Stack
+## Installation & Core Stack
 
 ```yaml
 dependencies:
-  flutter_a2ui_mcp: ^1.0.0
-  a2ui_flutter: ^0.3.0
-  a2ui_core: ^0.7.0
-  a2ui_agent: ^0.3.0
-  dart_mcp_core: ^1.5.10
-  flutter_ui_mcp_core: ^1.5.10
+  flutter_a2ui_mcp: ^1.2.20
+  # Transitive / aligned versions in this suite:
+  # dart_mcp_core: ^1.5.30
+  # flutter_ui_mcp_core: ^1.5.36
+  # a2ui_flutter: ^0.6.0
+  # a2ui_core: ^0.10.0
+  # a2ui_agent: ^0.6.0
+  # json_schema_builder: ^0.1.7
+  # material_ui: ^1.14.0
 ```
 
 > [!IMPORTANT]
-> **Strict Material UI Policy**: `flutter_a2ui_mcp` re-exports `package:material_ui/material_ui.dart` via `flutter_ui_mcp_core`.
-> **Never** import `package:flutter/material.dart` together with `package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart` in the same file to prevent ambiguous import clashes (e.g. `MaterialApp`, `ThemeData`, `Card`, `Icons`).
-> Simply import `package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart` which already provides all Material UI elements.
+> **Strict `material_ui` Policy**: `flutter_a2ui_mcp` re-exports `package:material_ui/material_ui.dart` (`hide GlobalMaterialLocalizations`) via `flutter_ui_mcp_core`, along with `a2ui_core`, `a2ui_flutter`, `json_schema_builder` (`Schema`, `S`), and `dart_mcp_core`.
+> **Never** import `package:flutter/material.dart` alongside `package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart` in the same file without aliasing (`as fm`) to avoid ambiguous symbol clashes (`MaterialApp`, `ThemeData`, `Card`, `Icons`).
 
----
-
-## 🚀 Quick Setup & Architecture
-
-### 1. Minimal Integration (`A2uiMcpPlayground`)
+## Quick Setup (`A2uiMcpPlayground`)
 
 ```dart
 import 'package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart';
 
-void main() {
-  runApp(const MyApp());
-}
+void main() => runApp(const MyApp());
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -66,13 +51,15 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const MaterialApp(
+      localizationsDelegates: materialUiLocalizationsDelegates,
       home: Scaffold(
         body: A2uiMcpPlayground(
           initialLlmConfig: LlmConfig(
             provider: LlmProvider.gemini,
-            model: 'gemini-2.5-flash',
+            model: 'gemini-3.8-flash',
             apiKey: 'YOUR_GEMINI_API_KEY',
           ),
+          showAgentInspector: true,
         ),
       ),
     );
@@ -80,78 +67,43 @@ class MyApp extends StatelessWidget {
 }
 ```
 
----
+## Custom A2UI Components (Two Supported Patterns)
 
-## 🧩 Defining Custom A2UI Catalog Components
-
-A2UI surface rendering relies on catalog definitions:
-1. **Register the Builder** in `A2uiCatalogRegistry`:
-   The builder receives `(context, node, props, buildChild)`:
-   - `props.string('key')` -> extracts string property
-   - `props.value('key')` -> extracts arbitrary/numerical property
-2. **Declare the Definition** in `A2uiCatalogItemDefinition`:
-   Specifies the component `type`, `builder` registration key, and JSON `schema` using `json_schema_builder` (`S.object(...)`).
-
-### Example: Custom Metric Card
+### Pattern A: `ComponentImplementation` via `customComponents` (Recommended for `a2ui_core 0.10` / Express 1.0)
 
 ```dart
-void registerCatalog() {
-  A2uiCatalogRegistry.register('kpi_metric_card', (context, node, props, buildChild) {
-    final theme = Theme.of(context);
-    final title = props.string('title') ?? 'Metric';
-    final value = props.string('value') ?? '-';
-    final change = props.string('change') ?? '';
-
+final metricComponent = ComponentImplementation(
+  name: 'KpiMetricCard',
+  schema: S.object(
+    properties: {
+      'title': S.string(description: 'Metric title'),
+      'value': S.string(description: 'Formatted metric value'),
+    },
+    required: ['title', 'value'],
+  ),
+  builder: (context, node, props, buildChild) {
+    final title = props['title']?.toString() ?? 'Metric';
+    final value = props['value']?.toString() ?? '-';
     return Card(
-      elevation: 2,
-      margin: const EdgeInsets.symmetric(vertical: 6),
       child: Padding(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: theme.textTheme.labelMedium),
-            const SizedBox(height: 4),
-            Text(value, style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
-            if (change.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(change, style: TextStyle(color: theme.colorScheme.primary, fontSize: 12)),
-            ],
-          ],
+          children: [Text(title), Text(value)],
         ),
       ),
     );
-  });
-}
+  },
+);
+
+A2uiMcpPlayground(customComponents: [metricComponent]);
 ```
 
-Attach to playground:
+### Pattern B: `A2uiCatalogItemDefinition` + `A2uiCatalogRegistry`
 
-```dart
-A2uiMcpPlayground(
-  a2uiCatalogItems: [
-    A2uiCatalogItemDefinition(
-      type: 'KpiMetricCard',
-      builder: 'kpi_metric_card',
-      description: 'Displays a key metric summary card with title, value, and change indicator.',
-      schema: S.object(
-        properties: {
-          'title': S.string(description: 'Metric title'),
-          'value': S.string(description: 'Formatted metric value'),
-          'change': S.string(description: 'Optional change trend description'),
-        },
-        required: ['title', 'value'],
-      ),
-    ),
-  ],
-)
-```
+Register a builder with `A2uiCatalogRegistry.register('key', (ctx, node, props, buildChild) => ...)` and pass `A2uiCatalogItemDefinition(type: '...', builder: 'key', schema: S.object(...))` via `a2uiCatalogItems:`.
 
----
-
-## 🛠️ Registering Custom MCP Tools
-
-Local tools extend LLM capabilities. To return JSON structured output to the model:
+## Custom Local MCP Tools
 
 ```dart
 import 'dart:convert';
@@ -162,70 +114,55 @@ class SystemStatusTool extends McpLocalTool {
   String get name => 'get_system_status';
 
   @override
-  String get description => 'Retrieves CPU, Memory, and Network telemetry.';
+  String get description => 'Retrieves CPU and memory telemetry.';
 
   @override
   Map<String, dynamic> get inputSchema => {
-    'type': 'object',
-    'properties': {
-      'system': {'type': 'string', 'description': 'System identifier'},
-    },
-    'required': ['system'],
-  };
+        'type': 'object',
+        'properties': {
+          'system': {'type': 'string'},
+        },
+        'required': ['system'],
+      };
 
   @override
   Future<MCPToolResult> execute(Map<String, dynamic> arguments) async {
-    final data = {
+    return MCPToolResult.text(jsonEncode({
       'system': arguments['system'],
       'cpuUsage': '24%',
-      'memoryFree': '12.4 GB',
-      'activeNodes': 8,
       'status': 'HEALTHY',
-    };
-    return MCPToolResult.text(jsonEncode(data));
+    }));
   }
 }
 ```
 
-Pass tool instances to `A2uiMcpPlayground(customLocalTools: [SystemStatusTool()])`.
+## Key Runtime Behaviors (`McpA2uiChatController` in `1.2.20`)
 
----
+- **A2UI 1.0 Express by default** (`useExpressFormat: true`): teaches the model `<a2ui>...</a2ui>` Express DSL via `a2ui_agent`'s `ExpressPromptGenerator`, and also falls back cleanly to fenced JSON / `<a2ui-json>` / direct shorthand `{"component": "..."}`.
+- **Automatic Colliding Surface ID Remapping**: if a follow-up turn reuses `surface("main")` in `createSurface`, `McpA2uiChatController` remaps it to a unique ID (`main_<ts>_<rand>`) and rewrites matching `updateComponents` / `updateDataModel` / `deleteSurface` messages so subsequent widgets render instead of failing with `A2uiStateError`.
+- **v1.0 Envelope Sanitization & Error Logging**: sanitizes both `updateComponents.components` and `createSurface.components` via `_sanitizeV1ComponentEnvelope`, and logs `[A2UI Process Error]` to `PlaygroundController` instead of silently swallowing errors.
+- **Live Streaming Status (Hypura & Reasoning)**: tracks `streamingStatus` from `LLMStreamChunk.statusMessage`, mirrors it to `PlaygroundController.updateStreamingStatus` / `AgentInspector`, and renders it in monospace beside `SteppedThinkingSpinner` (low-GPU ~3.3 FPS).
+- **Claude Code CLI & Textual Tool-Call Hygiene**: strips closed/in-progress `<tool_call>` blocks in `_sanitizeAssistantText` and drops empty sanitized assistant bubbles when `requestedToolCalls.isNotEmpty`. Works out of the box with `LlmProvider.claudeCode` on desktop via `ClaudeCodeService.runCompletionStream` (`--safe-mode --tools "" --system-prompt-file`).
+- **Dark-Mode Material Hosting**: `A2uiMaterialSurfaceHost` bridges `material_ui` theme/localizations into rendered A2UI surfaces.
 
-## 🧠 LLM System Prompting for A2UI
-
-Instruct your model to emit valid A2UI JSON either in `<a2ui-json>` tags or in markdown ` ```json ` blocks:
-
-```markdown
-### Agent-to-User Interface (A2UI) Instructions
-You can render rich, interactive user interface surfaces using the A2UI standard.
-To display a UI surface, emit valid A2UI JSON either inside `<a2ui-json>...</a2ui-json>` tags or a ```json code block.
-```
-
-`McpA2uiChatController` automatically detects these blocks, streams the chat text, builds the `SurfaceModel`, and renders the native Flutter widget seamlessly.
-
----
-
-## 🔄 Migration Guide from `flutter_genui_mcp`
+## Migration Summary from `flutter_genui_mcp`
 
 | Old API (`flutter_genui_mcp`) | New API (`flutter_a2ui_mcp`) |
 | :--- | :--- |
-| `import 'package:flutter_genui_mcp/flutter_genui_mcp.dart';` | `import 'package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart';` |
-| `FlutterGenUiMcp` / `GenuiMcpPlayground` | `A2uiMcpPlayground` *(typedefs preserved for compatibility)* |
+| `package:flutter_genui_mcp/flutter_genui_mcp.dart` | `package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart` |
+| `GenuiMcpPlayground` / `FlutterGenUiMcp` | `A2uiMcpPlayground` (`FlutterA2uiMcp`) |
 | `McpGenuiChatController` | `McpA2uiChatController` |
-| `GenuiCatalogItemDefinition` | `A2uiCatalogItemDefinition` |
-| `GenuiCatalogRegistry` | `A2uiCatalogRegistry` |
-| `genuiCatalogItems:` parameter | `a2uiCatalogItems:` parameter |
-| `genuiCatalog:` parameter | `a2uiCatalog:` parameter |
-| `buildGenuiCatalog(...)` | `buildA2uiCatalog(...)` |
-| `genui: ^0.10.4` (discontinued) | `a2ui_flutter: ^0.3.0` & `a2ui_core: ^0.7.0` |
+| `GenuiCatalogItemDefinition` / `GenuiCatalogRegistry` | `A2uiCatalogItemDefinition` / `A2uiCatalogRegistry` |
+| `genui: ^0.10.4` (discontinued) | `a2ui_flutter: ^0.6.0`, `a2ui_core: ^0.10.0`, `a2ui_agent: ^0.6.0` |
 
----
+## Testing Guidelines
 
-## 🧪 Testing Guidelines
-
-When writing widget or unit tests for `flutter_a2ui_mcp`:
-1. Use `TestWidgetsFlutterBinding.ensureInitialized();`
-2. **Never** import `package:flutter/material.dart` in the test file.
-3. Import `package:flutter_test/flutter_test.dart` and `package:flutter_a2ui_mcp/flutter_a2ui_mcp.dart`.
-4. Run tests with `flutter test`.
-
+1. Call `TestWidgetsFlutterBinding.ensureInitialized();`
+2. Do **not** import `package:flutter/material.dart` (alias `as fm` only if strictly needed for `fm.Theme.of(...)` assertions).
+3. In `McpA2uiChatController` listener tests, register `controller.addListener(...)` **after** `controller.sendMessage(...)` (or track `_isGenerating` explicitly) because `sendMessage` notifies synchronously when appending the user entry before setting `isGenerating = true`.
+4. Verify:
+   ```powershell
+   Set-Location flutter_a2ui_mcp
+   flutter analyze --no-pub
+   flutter test --no-pub
+   ```

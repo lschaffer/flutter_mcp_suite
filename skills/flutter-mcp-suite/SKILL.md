@@ -1,122 +1,74 @@
 ---
 name: flutter-mcp-suite
-description: Comprehensive Flutter and Dart development skill for AI agents. Provides step-by-step guidance, MCP tool orchestration, GenUI (A2UI) component generation, code analysis, and high-performance widget patterns for Claude Code, Cursor, Copilot, and Codex CLI.
-version: 1.0.0
+description: Umbrella package router and engineering guide for the flutter_mcp_suite Dart/Flutter monorepo (dart_mcp_core, flutter_ui_mcp_core, flutter_ui_mcp, flutter_ui_mcp_embedded, flutter_a2ui_mcp). Helps AI coding agents pick the right package, follow strict material_ui and WASM-safety rules, and wire MCP tools, LLM providers (incl. local Claude Code CLI & Hypura), embedded GGUF models, and A2UI 1.0 generative UI.
+version: 2.0.0
 author: lschaffer
 tags:
   - flutter
   - dart
   - mcp
-  - mobile-development
-  - frontend-web-apps
-  - agents-orchestration
+  - a2ui
+  - llm
+  - agents
+  - claude-code
+  - embedded-llm
 ---
 
-# Flutter MCP Suite Skill
+# Flutter MCP Suite Skill (Package Router)
 
-This skill equips AI agents (Claude Code, Cursor, Copilot, OpenClaw, Codex CLI) with domain expertise for Flutter and Dart development, Model Context Protocol (MCP) tool integration, and Generative UI (GenUI / A2UI) workflows.
+Use this skill whenever building or modifying Dart/Flutter apps that integrate with **`flutter_mcp_suite`** (`pub.dev/publishers/tealkit.dev/packages`). It routes you to the exact package and specialized skill for your task.
 
----
+## Choose the Right Package
 
-## 🎯 When to Activate This Skill
+| Goal | Package | Version | Specialized Skill |
+| :--- | :--- | :--- | :--- |
+| Headless Dart agent loop, CLI, LLM adapters, MCP HTTP/SSE/stdio, OAuth, evals, or local Claude Code CLI driver (no Flutter) | **`dart_mcp_core`** | `^1.5.30` | `dart-mcp-core` |
+| Build custom chat/settings/inspector UIs using shared controllers & widgets | **`flutter_ui_mcp_core`** | `^1.5.36` | `flutter-ui-mcp-core` |
+| Drop-in AI agent chat playground with tools, dynamic skills, memory, sub-agents | **`flutter_ui_mcp`** | `^1.5.36` | `flutter-ui-mcp` |
+| Offline on-device GGUF inference (`llamadart` desktop FFI + Web WASM/WebGPU) | **`flutter_ui_mcp_embedded`** | `^1.5.39` | `flutter-ui-mcp-embedded` |
+| Dynamic generative UI (A2UI 1.0 Express & JSON) with MCP tools | **`flutter_a2ui_mcp`** | `^1.2.20` | `flutter-a2ui-mcp` |
 
-Activate this skill whenever the user asks to:
-1. **Build or Architect Flutter Apps**: Create new widgets, screens, responsive layouts, or state management logic.
-2. **Use Flutter MCP Suite Tools**: Connect or orchestrate tools from `dart_mcp_core`, `flutter_ui_mcp`, `flutter_ui_mcp_core`, or `flutter_a2ui_mcp` (successor to `flutter_genui_mcp`).
-3. **Generate Dynamic GenUI (A2UI)**: Emit structured UI component schemas for real-time rendering in Flutter.
-4. **Audit and Analyze Dart Code**: Run static analysis (`dart analyze` / `flutter analyze`), inspect git diffs, or enforce Flutter best practices.
-5. **Configure MCP in Developer Environments**: Set up `.cursor/mcp.json`, Claude Desktop config, or stdio/SSE server connections for Flutter.
+> **Deprecated:** `flutter_genui_mcp` / `genui` has been removed. Always use **`flutter_a2ui_mcp`**.
 
----
+## Mandatory Rules Across All Packages
 
-## 🏗️ Core Engineering Guidelines for Flutter
+1. **Vanilla Flutter State Only**: Use `ChangeNotifier`, `ValueNotifier`, `StatefulWidget`, and `AnimatedBuilder`. Never introduce Riverpod, Bloc, MobX, or Provider.
+2. **Strict `material_ui` Re-export Policy**: `flutter_ui_mcp_core`, `flutter_ui_mcp`, and `flutter_a2ui_mcp` re-export `package:material_ui/material_ui.dart` (`hide GlobalMaterialLocalizations`) and `materialUiLocalizationsDelegates`. **Never** import `package:flutter/material.dart` alongside them without hiding/aliasing (`as fm`).
+3. **100% WASM-Ready (`160/160`)**: Never import `universal_io`. Isolate `dart:io` behind conditional `if (dart.library.io)` exports. Subprocesses (stdio MCP, local `claude` CLI) are desktop-only.
+4. **Low-GPU Indicators**: Use `SteppedThinkingSpinner` / `SteppedTypingIndicator` (~3.3 FPS) instead of 60 FPS `CircularProgressIndicator` during streaming waits and benchmarks.
+5. **Minimal Dependencies**: Do not add heavy transitive dependencies.
+6. **Sequential Verification on Windows**: Run `dart analyze` / `dart test` / `flutter analyze --no-pub` / `flutter test --no-pub` sequentially (never in parallel).
 
-When generating or editing Flutter and Dart code, adhere to these fundamental principles:
+## Key Capabilities & Recent Additions
 
-### 1. State Management
-- **Default to Vanilla Flutter**: Use `ChangeNotifier`, `ValueNotifier`, and `StatefulWidget` for lightweight, modular state management.
-- Avoid introducing heavy third-party state frameworks (Riverpod, Bloc, MobX) unless explicitly requested by the user.
+- **LLM Providers (`LlmProvider`)**: `openai` (`openai_dart ^14.0.0`), `openaiCompatible`, `mistral`, `claude` (`anthropic_sdk_dart ^11.0.0`), `claudeCode` (desktop local `claude` CLI NDJSON engine), `gemini` (`googleai_dart ^14.0.0`), `ollama` (`ollama_dart ^5.0.0`), `embedded` (via `flutter_ui_mcp_embedded`).
+- **Live Hypura Prefill Progress**: `[Hypura]`-prefixed `delta.reasoning_content` SSE chunks stream immediately via `LLMStreamChunk.statusMessage` without setting `hadReasoning = true`, surfacing in `ChatBubble`, `AgentInspector`, and `A2uiMcpPlayground`.
+- **OAuth 2.0 / OIDC**: `OAuthService` device-code + PKCE loopback (`AuthMethod`, `FileTokenStore`, `SsoLoginDialog`).
+- **Human-in-the-Loop Policy**: `ToolPermissionPolicy`, `PermissionMode` (`ask`, `acceptEdits`, `fullAuto`, `custom`), `ToolRiskLevel.delete`, `PendingToolApprovalCard`.
+- **Local Claude Code CLI**: `ClaudeCodeService` (desktop stateful NDJSON + isolated stateless `runCompletionStream` with `--safe-mode --tools "" --system-prompt-file`), `ClaudeCodeConfigPanel` (auto-probed resolved model versions + `.claude/settings.local.json` rules), and `AgentInspector` Pro/Max 5h & 7d usage limits.
+- **A2UI 1.0 Express**: `McpA2uiChatController` compiles `<a2ui>...</a2ui>` Express DSL and JSON blocks, auto-remaps colliding `surface("main")` IDs across follow-up turns, and strips `<tool_call>` XML during streaming.
 
-### 2. Dependency Policy
-- Keep dependencies minimal. Prefer standard Dart/Flutter SDK capabilities over third-party packages whenever possible.
-- When adding dependencies, verify compatibility with the latest Dart 3.x sound null-safety standards.
+## Live Demos
 
-### 3. Cross-Platform & Sandbox Safety
-- Restrict `dart:io` and subprocess operations to desktop platforms (Windows, macOS, Linux).
-- For Web and Mobile targets, use platform abstraction or graceful fallbacks to avoid runtime crashes.
-- Account for Web CORS limitations when calling external APIs or MCP servers.
+- `flutter_ui_mcp`: https://tealkit.dev/flutter_mcp_suite/flutter_ui_mcp
+- `flutter_a2ui_mcp`: https://tealkit.dev/flutter_mcp_suite/flutter_a2ui_mcp
+- `flutter_ui_mcp_embedded`: https://tealkit.dev/examples/flutter_mcp_suite/flutter_ui_mcp_embedded
 
-### 4. Code Quality & Formatting
-- Always structure widgets cleanly: separate UI presentation from business logic controllers.
-- Use `const` constructors wherever possible to optimize Flutter widget rebuild trees.
-- Run `dart analyze` or `flutter analyze` after creating or modifying Dart code.
+## Verification Workflow
 
----
+```powershell
+# Pure Dart core
+Set-Location dart_mcp_core; dart analyze; dart test
 
-## 🔌 MCP Server Configuration for Agents
+# Shared UI core
+Set-Location flutter_ui_mcp_core; flutter analyze --no-pub; flutter test --no-pub
 
-To connect the agent to a local or remote Dart MCP server, reference the configuration template in [references/mcp_config.json](references/mcp_config.json):
+# Classic UI widget
+Set-Location flutter_ui_mcp; flutter analyze --no-pub
 
-### Claude Desktop (`claude_desktop_config.json`)
-```json
-{
-  "mcpServers": {
-    "flutter-mcp-suite": {
-      "command": "dart",
-      "args": ["run", "dart_mcp_core:mcp_server"]
-    }
-  }
-}
+# Embedded GGUF engine
+Set-Location flutter_ui_mcp_embedded; flutter analyze --no-pub
+
+# Generative A2UI widget
+Set-Location flutter_a2ui_mcp; flutter analyze --no-pub; flutter test --no-pub
 ```
-
-### Cursor (`.cursor/mcp.json`)
-```json
-{
-  "mcpServers": {
-    "flutter-mcp-suite": {
-      "command": "dart",
-      "args": ["run", "dart_mcp_core:mcp_server"]
-    }
-  }
-}
-```
-
----
-
-## 🎨 Generative UI (GenUI / A2UI) Patterns
-
-When asked to output dynamic UI components for `flutter_genui_mcp`:
-1. Emit JSON schema objects matching the GenUI component specification (see [references/genui_patterns.md](references/genui_patterns.md)).
-2. Supported components include:
-   - **Data Visualizations**: `chart_card`, `kpi_metric`, `data_table`
-   - **Form Controls**: `date_range_picker`, `slider_control`, `chip_selector`, `toggle_switch`
-   - **Content Displays**: `photo_gallery_card`, `itinerary_step`, `summary_card`
-3. Always validate that data fields (labels, values, units) are properly typed and populated.
-
----
-
-## 📋 Standard Multi-Step Workflows
-
-### Workflow A: New Flutter Widget / Screen
-1. Clarify requirements, layout, and interaction states.
-2. Define a clean data model class with `copyWith`, `toJson`, and `fromJson`.
-3. Create a `ChangeNotifier` or `ValueNotifier` controller handling business logic.
-4. Implement the Flutter `StatelessWidget` / `StatefulWidget` using responsive layout widgets (`LayoutBuilder`, `Wrap`, `Flex`).
-5. Run `flutter analyze` to ensure zero lints or warnings.
-
-### Workflow B: Automated PR / Diff Inspection
-1. Inspect git status and staged changes.
-2. Run static analysis across modified files (`dart analyze`).
-3. Check for breaking API changes and null-safety issues.
-4. Generate a structured review with:
-   - Summary of modifications
-   - Breaking change assessment
-   - Verification and testing checklist
-
----
-
-## 📚 References & Resources
-
-- [Architecture Guidelines](references/flutter_guidelines.md)
-- [MCP Configuration Templates](references/mcp_config.json)
-- [GenUI / A2UI Component Schema](references/genui_patterns.md)

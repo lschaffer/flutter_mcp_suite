@@ -1,37 +1,55 @@
 # Flutter MCP Suite Monorepo
 
-> An interactive AI Agent Playground monorepo. It features a headless pure-Dart core package (`dart_mcp_core`), shared UI components (`flutter_ui_mcp_core`), an interactive Flutter UI widget package (`flutter_ui_mcp`), a dynamic Generative UI widget (`flutter_genui_mcp`), and an opt-in on-device GGUF engine (`flutter_ui_mcp_embedded`).
+> Production-ready AI Agent Playground suite for Dart and Flutter. Includes a pure-Dart headless core (`dart_mcp_core`), shared Flutter UI & controllers (`flutter_ui_mcp_core`), a drop-in agent chat widget (`flutter_ui_mcp`), an opt-in on-device GGUF engine (`flutter_ui_mcp_embedded`), and a generative UI widget (`flutter_a2ui_mcp`) implementing Google's A2UI 1.0 standard.
 
-## Docs
+## Agent Discovery & Skills
 
-- [Full Documentation for LLMs](https://raw.githubusercontent.com/lschaffer/flutter_mcp_suite/main/llms-full.txt): All documentation inlined in a single file for LLM consumption
+- [AGENTS.md](AGENTS.md): Monorepo package map, build commands, and strict coding constraints
+- [CLAUDE.md](CLAUDE.md): Claude Code entry point and quick verification commands
+- [Full Documentation for LLMs](https://raw.githubusercontent.com/lschaffer/flutter_mcp_suite/main/llms-full.txt): Consolidated single-file reference
+- Skills (open `SKILL.md` format, mirrored in `.claude/skills/` and bundled in each published package):
+  - [skills/flutter-mcp-suite/SKILL.md](skills/flutter-mcp-suite/SKILL.md)
+  - [skills/dart-mcp-core/SKILL.md](skills/dart-mcp-core/SKILL.md)
+  - [skills/flutter-ui-mcp-core/SKILL.md](skills/flutter-ui-mcp-core/SKILL.md)
+  - [skills/flutter-ui-mcp/SKILL.md](skills/flutter-ui-mcp/SKILL.md)
+  - [skills/flutter-ui-mcp-embedded/SKILL.md](skills/flutter-ui-mcp-embedded/SKILL.md)
+  - [skills/flutter-a2ui-mcp/SKILL.md](skills/flutter-a2ui-mcp/SKILL.md)
 
-## Core Packages
+## Live Web Demos
 
-### 1. [`dart_mcp_core`](dart_mcp_core) (Headless Core - 1.4.0)
-- [dart_mcp_core/lib/src/llm/llm_service.dart](file:///c:/projects/ls/mcp_playground/dart_mcp_core/lib/src/llm/llm_service.dart): LLM provider adapters (OpenAI, Anthropic, Gemini, Ollama, and embedded delegates).
-- [dart_mcp_core/lib/src/llm/llm_response.dart](file:///c:/projects/ls/mcp_playground/dart_mcp_core/lib/src/llm/llm_response.dart): Common LLM request, response, and stream chunk schemas.
-- [dart_mcp_core/lib/src/agents/agents_engine.dart](file:///c:/projects/ls/mcp_playground/dart_mcp_core/lib/src/agents/agents_engine.dart): Execution loop with tool calling, planning, episodic memory, and sub-agent delegation.
-- [dart_mcp_core/lib/src/mcp/mcp_client.dart](file:///c:/projects/ls/mcp_playground/dart_mcp_core/lib/src/mcp/mcp_client.dart): HTTP/SSE and stdio subprocess client transport handlers.
+- `flutter_ui_mcp`: https://tealkit.dev/flutter_mcp_suite/flutter_ui_mcp
+- `flutter_a2ui_mcp`: https://tealkit.dev/flutter_mcp_suite/flutter_a2ui_mcp
+- `flutter_ui_mcp_embedded` (WASM/WebGPU): https://tealkit.dev/examples/flutter_mcp_suite/flutter_ui_mcp_embedded
 
-### 2. [`flutter_ui_mcp_core`](flutter_ui_mcp_core) (Shared UI & Controller Layer - 1.4.0)
-- [flutter_ui_mcp_core/lib/playground_controller.dart](file:///c:/projects/ls/mcp_playground/flutter_ui_mcp_core/lib/playground_controller.dart): State manager orchestrating agent runs, tool execution, and reactive state.
-- [flutter_ui_mcp_core/lib/src/widgets/mcp_chat_input_bar.dart](file:///c:/projects/ls/mcp_playground/flutter_ui_mcp_core/lib/src/widgets/mcp_chat_input_bar.dart): Standalone prompt composer with attachment preview and clipboard paste.
-- [flutter_ui_mcp_core/lib/src/services/embedded_llm/embedded_llm_driver.dart](file:///c:/projects/ls/mcp_playground/flutter_ui_mcp_core/lib/src/services/embedded_llm/embedded_llm_driver.dart): Pluggable driver contract and registry decoupling native FFI engines from UI.
+## Core Packages (`pub.dev`)
 
-### 3. [`flutter_ui_mcp`](flutter_ui_mcp) (Classic AI Agent & Chat UI - 1.4.0)
-- [flutter_ui_mcp/lib/flutter_ui_mcp_widget.dart](file:///c:/projects/ls/mcp_playground/flutter_ui_mcp/lib/flutter_ui_mcp_widget.dart): `McpPlayground` with `topBarBuilder` and `settingsDialogBuilder`.
-- [flutter_ui_mcp/lib/mcp_chat_view.dart](file:///c:/projects/ls/mcp_playground/flutter_ui_mcp/lib/mcp_chat_view.dart): Standalone headless chat stream view for custom parent apps and embedded layouts.
+### 1. [`dart_mcp_core`](dart_mcp_core) (`^1.5.30`) — Pure-Dart Headless Core
+- [dart_mcp_core/AGENTS.md](dart_mcp_core/AGENTS.md) · [dart_mcp_core/CLAUDE.md](dart_mcp_core/CLAUDE.md) · [SKILL.md](dart_mcp_core/skills/dart-mcp-core/SKILL.md)
+- Direct LLM SDK adapters (`openai_dart ^14.0.0`, `anthropic_sdk_dart ^11.0.0`, `googleai_dart ^14.0.0`, `ollama_dart ^5.0.0`), Hypura `[Hypura]` live prefill streaming, OAuth 2.0 / OIDC device-code & PKCE (`OAuthService`), embedded delegates, and desktop `ClaudeCodeService` (`LlmProvider.claudeCode`).
+- `McpAgentEngine`, `MultiMCPManager` (HTTP/SSE/stdio), `ToolPermissionPolicy` (`PermissionMode`, `ToolRiskLevel.delete`), `ToolLoopGuard`, `EvalRunner`, `ContextCompressor`, and `WorkflowMemoryStore`.
 
-### 4. [`flutter_ui_mcp_embedded`](flutter_ui_mcp_embedded) (Opt-In Embedded GGUF Engine - 1.4.0)
-- [flutter_ui_mcp_embedded/lib/flutter_ui_mcp_embedded.dart](file:///c:/projects/ls/mcp_playground/flutter_ui_mcp_embedded/lib/flutter_ui_mcp_embedded.dart): Provides `FlutterUiMcpEmbedded.register()` to bind `llamadart` (`llama.cpp` / WebGPU) into `EmbeddedLlmRegistry`.
+### 2. [`flutter_ui_mcp_core`](flutter_ui_mcp_core) (`^1.5.36`) — Shared UI & Controller Layer
+- [flutter_ui_mcp_core/AGENTS.md](flutter_ui_mcp_core/AGENTS.md) · [flutter_ui_mcp_core/CLAUDE.md](flutter_ui_mcp_core/CLAUDE.md) · [SKILL.md](flutter_ui_mcp_core/skills/flutter-ui-mcp-core/SKILL.md)
+- Vanilla `ChangeNotifier` state (`PlaygroundController`), `material_ui ^1.14.0` re-export, `AgentInspector` (standard + Claude Pro/Max usage limits), `ClaudeCodeConfigPanel`, `LlmConfigForm`, `LlmProfilesTab`, `PendingToolApprovalCard`, `SsoLoginDialog`, `SteppedThinkingSpinner` / `SteppedTypingIndicator`, `EmbeddedLlmRegistry`, `DocumentExportService`, and `EvalBenchmarkDialog`.
 
-### 5. [`flutter_genui_mcp`](flutter_genui_mcp) (Dynamic Generative UI - 1.4.0)
-- Dynamic GenUI (`A2UI`) widget for structured interactive UI generation.
+### 3. [`flutter_ui_mcp`](flutter_ui_mcp) (`^1.5.36`) — Drop-In Agent & Chat UI
+- [flutter_ui_mcp/AGENTS.md](flutter_ui_mcp/AGENTS.md) · [flutter_ui_mcp/CLAUDE.md](flutter_ui_mcp/CLAUDE.md) · [SKILL.md](flutter_ui_mcp/skills/flutter-ui-mcp/SKILL.md)
+- `McpPlayground` (`FlutterUiMcp`) and standalone `McpChatView` with dynamic skills, episodic memory, sub-agents, progressive MCP discovery, and eval benchmark support.
+
+### 4. [`flutter_ui_mcp_embedded`](flutter_ui_mcp_embedded) (`^1.5.39`) — Opt-In On-Device GGUF Engine
+- [flutter_ui_mcp_embedded/AGENTS.md](flutter_ui_mcp_embedded/AGENTS.md) · [flutter_ui_mcp_embedded/CLAUDE.md](flutter_ui_mcp_embedded/CLAUDE.md) · [SKILL.md](flutter_ui_mcp_embedded/skills/flutter-ui-mcp-embedded/SKILL.md)
+- `FlutterUiMcpEmbedded.register()` binding `llamadart ^0.32.0` (`llama.cpp` desktop FFI + Flutter Web WASM/WebGPU bridge) into `EmbeddedLlmRegistry`.
+
+### 5. [`flutter_a2ui_mcp`](flutter_a2ui_mcp) (`^1.2.20`) — Dynamic Generative UI (A2UI 1.0)
+- [flutter_a2ui_mcp/AGENTS.md](flutter_a2ui_mcp/AGENTS.md) · [flutter_a2ui_mcp/CLAUDE.md](flutter_a2ui_mcp/CLAUDE.md) · [SKILL.md](flutter_a2ui_mcp/skills/flutter-a2ui-mcp/SKILL.md)
+- Replaces deprecated `flutter_genui_mcp`. Built on `a2ui_flutter ^0.6.0`, `a2ui_core ^0.10.0`, `a2ui_agent ^0.6.0`, `json_schema_builder ^0.1.7`, and `material_ui ^1.14.0`.
+- `A2uiMcpPlayground`, `McpA2uiChatController` (Express 1.0 & JSON, automatic colliding `surface("main")` ID remapping, live `streamingStatus`, `<tool_call>` stripping), `A2uiChatView`, `A2uiCatalogItemDefinition`, `A2uiCatalogRegistry`, and `A2uiMaterialSurfaceHost`.
 
 ## Examples & Demos
 
-- [examples/flutter/example_embedded/lib/main.dart](file:///c:/projects/ls/mcp_playground/examples/flutter/example_embedded/lib/main.dart): Flutter app configured for offline on-device GGUF execution with `flutter_ui_mcp_embedded`.
-- [examples/dart/embedded_example/main.dart](file:///c:/projects/ls/mcp_playground/examples/dart/embedded_example/main.dart): Pure Dart console app executing `llamadart` GGUF model offline on CPU.
-- [examples/dart/cli_example/main.dart](file:///c:/projects/ls/mcp_playground/examples/dart/cli_example/main.dart): CLI chat agent for multi-turn local Node/Python subprocess MCP server runs.
-- [examples/dart/local_filesystem_example/main.dart](file:///c:/projects/ls/mcp_playground/examples/dart/local_filesystem_example/main.dart): Headless agent running `@modelcontextprotocol/server-filesystem` to inspect filesystem.
+- `flutter_ui_mcp/example/`: Consolidated Flutter UI MCP showcase gallery
+- `flutter_a2ui_mcp/example/`: Consolidated A2UI 1.0 showcase gallery (Travel, Weather, Smart Home, PC Builder, Finance, Filesystem, File ETL, Data Studio, Model Optimizer, Benchmark Lab, Agent Swarm)
+- `examples/flutter/example_embedded/`: Offline on-device GGUF Flutter app via `flutter_ui_mcp_embedded`
+- `examples/dart/embedded_example/`: Pure-Dart console app executing `llamadart` offline
+- `examples/dart/cli_example/`: CLI chat agent with stdio MCP subprocess servers
+- `examples/dart/local_filesystem_example/`: Headless agent running `@modelcontextprotocol/server-filesystem`
