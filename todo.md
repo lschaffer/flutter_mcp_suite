@@ -753,3 +753,32 @@ When running large-context prompts (e.g. 25K–45K tokens with 20+ tools) agains
 - [x] Pure-Dart unit tests in `dart_mcp_core/test/claude_code_protocol_test.dart` covering NDJSON event translation (`rate_limit_event`, `control_response`, etc.), malformed/unknown event resilience, model normalization, effort capabilities, `buildClaudeMcpConfigObject`, and `.claude/settings.local.json` rule JSON round-trip.
 - [x] Widget & controller tests in `flutter_ui_mcp_core/test/claude_code_ui_test.dart` verifying desktop-only dropdown visibility, `ClaudeCodeConfigPanel` field hiding & `.claude/settings.local.json` add/remove UI, dynamic model/effort switching, `AgentInspector` Claude mode (5h/7d usage limits shown, API pricing card hidden), and mocked streaming + permission bridge in `PlaygroundController`.
 - [x] Sequential `dart analyze` / `dart test` / `flutter analyze` / `flutter test` and WASM-safety import check (no unconditional `dart:io` imports).
+
+---
+
+## 31. `dart_mcp_core` & `flutter_ui_mcp_core` — Keep System + Tools Prompt Prefix Deterministic for Local Disk KV Prefix Caching (Hypura / `llama.cpp`)
+
+**Files:**
+- `flutter_ui_mcp_core/lib/playground_controller.dart` (system prompt assembly lines 2815–2875 & tool list assembly)
+- `dart_mcp_core/lib/src/agents/agents_engine.dart` (agent system prompt & tool list ordering)
+- `dart_mcp_core/lib/src/llm/llm_service.dart` (OpenAI-compatible `tools` serialization & stream keep-alive timeout handling)
+
+### Root Cause Observed
+On hybrid recurrent/DeltaNet models (such as **`Qwen4-35B-A3B`** on **Hypura v0.3.3** with persistent Disk KV prefix caching in `~/.hypura/kv_cache/`), restoring a 35K-token 22-tool prefix takes **`~177 ms`** (`3,360 tok/s` effective prefill) vs **`~8–10 minutes`** for a cold prefill — **but only when token `0..sys_end` matches byte-for-byte**. Even a 1-token change inside the leading `system` prompt or tool schemas invalidates the entire 35K Disk KV snapshot:
+1. **Dynamic date/time or session metadata in `system` prompt**: Injecting today's date (`2026-12-20` vs `2026-12-19`), current time, or volatile session IDs inside the `system` message causes a full cold prefill every day/session.
+2. **Non-deterministic MCP tool ordering**: When multiple MCP servers connect asynchronously across app restarts, `_mcpManager.availableTools` / `mcpTools` can arrive in a different order, changing the serialized `tools` JSON block even though the exact same 22 tools are connected.
+3. **Volatile mid-system blocks**: Appending mutable state (such as `[Active]`/`[Inactive]` skill flags or volatile memory snippets) ahead of static instructions/tool schemas breaks prefix reuse on subsequent turns.
+4. **Client disconnect during long cold prefill**: If a client drops the SSE stream at ~80% prefill before the server finishes saving the system+tools Disk KV checkpoint, the next retry starts over from `0`.
+
+### Required Changes
+- [ ] **1. Deterministic tool schema ordering (`dart_mcp_core` & `flutter_ui_mcp_core`):**
+  - Sort the outgoing `tools` list deterministically by `tool.name` (and preserve deterministic key ordering in tool parameter schemas) before passing to `LLMService.generate` / `LLMService.generateStream` (in both `PlaygroundController` and `McpAgentEngine`, or centrally inside `LLMService._buildOpenAiTools`).
+- [ ] **2. Keep volatile date/time & session metadata out of the `system` prompt:**
+  - Never inject `DateTime.now()` / current date / session timestamps into the leading `system` prompt block.
+  - When temporal context (today's date, timezone, current workspace/file context) is needed by the model, inject it as a concise prefix on the **first `user` message** (or trailing per-turn context message) — *after* the static `system` + `tools` block so the 34K+ prefix remains 100% cacheable across days and restarts.
+  - Also sort `_dynamicSkills` deterministically by `name` in `playground_controller.dart` (lines 2841–2857) and avoid mutating static prefix sections unnecessarily.
+- [ ] **3. Ensure SSE keep-alive / `[Hypura]` progress chunks reset stream inactivity timeout:**
+  - Verify `timedStream` (`llm_service.dart` line 1380) treats every SSE chunk (including empty heartbeat chunks and `[Hypura] Prefill: ...` `reasoning_content` chunks emitted every chunk / 10s) as activity so long 7–10 min cold prefills never get aborted prematurely by the client before Hypura persists the Disk KV snapshot.
+- [ ] **4. Unit Tests (`dart_mcp_core/test/` & `flutter_ui_mcp_core/test/`):**
+  - Verify two calls with the same MCP tools registered in different insertion orders produce **byte-identical** serialized OpenAI `tools` JSON payloads.
+  - Verify dynamic date/context metadata is placed in the user turn rather than mutating the leading `system` message.
