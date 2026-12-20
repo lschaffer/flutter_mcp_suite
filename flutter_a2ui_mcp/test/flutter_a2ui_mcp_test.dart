@@ -856,6 +856,89 @@ root = Text(text="All systems nominal")
       playgroundCtrl.dispose();
     },
   );
+
+  test(
+    'McpA2uiChatController recovers Gemma 4 Express drift (missing <a2ui>, same-line \$/ bindings, colon keyword args)',
+    () {
+      final playgroundCtrl = PlaygroundController(
+        initialLlmConfig: const LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          baseUrl: 'http://127.0.0.1:8089/v1',
+          model: 'gemma4-26b',
+          apiKey: 'local',
+        ),
+      );
+      final controller = McpA2uiChatController(
+        llmConfig: const LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          baseUrl: 'http://127.0.0.1:8089/v1',
+          model: 'gemma4-26b',
+          apiKey: 'local',
+        ),
+        playgroundController: playgroundCtrl,
+        useExpressFormat: true,
+        customComponents: [
+          ComponentImplementation(
+            name: 'WeatherChart',
+            schema: S.object(
+              properties: {
+                'title': S.string(),
+                'times': S.list(items: S.string()),
+                'channels': S.list(
+                  items: S.object(
+                    properties: {
+                      'label': S.string(),
+                      'values': S.list(items: S.number()),
+                    },
+                  ),
+                ),
+              },
+            ),
+            builder: (ctx, node, props, buildChild) => const SizedBox(),
+          ),
+        ],
+      );
+
+      const rawGemmaOutput = r'''
+$/times = ["2026-12-20T14:00", "2026-12-21T00:00", "2026-12-22T00:00", "2026-12-23T00:00", "2026-12-24T00:00", "2026-12-25T00:00", "2026-12-26T00:00", "2026-12-27T00:00"]
+
+$/temp_values = [13.8, 9.4, 5.6, 3.7, 4.7, 5.9, 8.2, 10.9] $/precip_values = [0.0, 0.0, 0.0, 0.3, 1.0, 2.3, 0.5, 0.0]
+
+root = Column([ Text("7-Day Weather Forecast for Vienna", variant="body"), Divider(axis="horizontal"), WeatherChart( title="Temperature and Precipitation in Vienna", times: $/times, channels: [ {label: "Temperature (°C)", values: $/temp_values}, {label: "Precipitation (mm)", values: $/precip_values} ] ) ]) </a2ui>
+''';
+
+      controller.processModelOutput(rawGemmaOutput);
+
+      expect(controller.activeSurfaceIds, isNotEmpty);
+      expect(
+        controller.entries.where((e) => e.kind == A2uiChatEntryKind.surface),
+        isNotEmpty,
+      );
+      final surface = controller.surfaceFor(controller.activeSurfaceIds.first);
+      expect(surface, isNotNull);
+      final weatherChart = surface!.componentsModel.entries
+          .map((e) => e.value)
+          .firstWhere((c) => c.type == 'WeatherChart');
+      expect((weatherChart.properties['times'] as List).length, 8);
+      final channels = weatherChart.properties['channels'] as List;
+      expect(channels.length, 2);
+      expect(((channels[0] as Map)['values'] as List), isA<List>());
+      expect(((channels[0] as Map)['values'] as List).length, 8);
+      expect(((channels[1] as Map)['values'] as List).length, 8);
+      final errorLogs = playgroundCtrl.messages
+          .where(
+            (m) =>
+                m.content.contains('[A2UI Express Compile Error]') ||
+                m.content.contains('[A2UI Process Error]'),
+          )
+          .toList();
+      expect(errorLogs, isEmpty);
+      expect(McpA2uiChatController.sanitizeAssistantText(rawGemmaOutput), isEmpty);
+
+      controller.dispose();
+      playgroundCtrl.dispose();
+    },
+  );
 }
 
 class _CountingSwarmTool extends McpLocalTool {

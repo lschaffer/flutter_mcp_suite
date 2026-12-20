@@ -1,3 +1,14 @@
+## 1.5.31
+
+- **Deterministic Tool & Schema Prefix for Disk KV Caching (`llm_service.dart`, `agents_engine.dart`)**:
+  - Added `LLMService.sortToolsDeterministically(tools)` and `LLMService.buildOpenAiTools(...)`, and sorted nested JSON Schema map keys alphabetically inside `LLMService.sanitizeSchemaForLlm` so serialized `tools` JSON remains byte-identical across async MCP server connects (enabling Hypura / `llama.cpp` Disk KV prefix cache hits).
+  - Applied deterministic tool sorting across OpenAI/OpenAI-compatible, Anthropic, Gemini, Ollama, and Claude Code completion tool serialization as well as `McpAgentEngine` (sorting always-on and dynamic skills by `name`).
+  - Added `LLMService.attachDynamicContextToUserTurn(messages, dynamicContext)` to place volatile date/time/runtime context on the trailing `user` message instead of mutating the leading `system` prompt.
+- **SSE Keep-Alive & Cold Prefill Timeout Resilience (`llm_service.dart`, `agents_engine.dart`)**:
+  - Translated SSE comment keep-alive pings (`: keep-alive`) in `_OpenAiCompatiblePatchClient._patchSseLine` into benign empty OpenAI delta chunks and emitted zero-delta ticks in `_streamOpenAIWithClient` so inactivity timers reset during long cold prefills without overwriting `[Hypura]` status banners.
+  - Updated `McpAgentEngine._withStallTimeout` to retain `firstTokenTimeout` across prefill status and keep-alive ticks until the first content token arrives.
+- **Agent Discovery & Unit Tests**: Bundled `AGENTS.md`, `CLAUDE.md`, and `skills/dart-mcp-core/SKILL.md`; expanded `test/stream_resilience_test.dart`.
+
 ## 1.5.30
 
 - **Live Hypura Prefill Progress Streaming (`llm_service.dart`)**:

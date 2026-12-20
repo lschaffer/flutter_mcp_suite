@@ -1825,7 +1825,6 @@ class LlmAdvancedSettingsForm extends StatelessWidget {
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
                     labelText: 'Global Max Output Tokens',
-                    helperText: 'Per response (0 = provider default)',
                     suffixIcon: Tooltip(
                       message: _maxOutputTokensTooltip,
                       child: Icon(Icons.info_outline, size: 16),

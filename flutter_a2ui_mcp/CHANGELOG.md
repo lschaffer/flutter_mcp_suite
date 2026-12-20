@@ -1,3 +1,13 @@
+## 1.2.21
+
+- **A2UI 1.0 Express DSL Recovery for Small/Local Models (`a2ui_chat_controller.dart`)**:
+  - Recovered Express blocks missing the opening `<a2ui>` tag (only `</a2ui>` emitted) and stripped them cleanly during chat sanitization.
+  - Added retry-on-error syntax repair splitting adjacent same-line `$/... =` assignments and rewriting colon keyword arguments (e.g. `times: $/times, channels: [...]` → `times=$/times, channels=[...]`) while preserving `:` inside `{...}` map literals, `[...]` lists, and quoted strings.
+  - Added a stage-3 compile-failure fallback that inlines top-level literal `$/... = <literal>` data bindings at read sites (preserving LHS assignments and two-way `value=`/`checked=`/`selection=` bindings) so custom components whose schemas expect static literal arrays/values (such as `WeatherChart`) validate cleanly.
+- **Synchronized Suite Upgrade & Agent Discovery Docs**:
+  - Upgraded `dart_mcp_core` (`^1.5.31`) and `flutter_ui_mcp_core` (`^1.5.37`) with deterministic tool/schema ordering for Disk KV prefix caching, volatile dynamic context on user turns, and SSE keep-alive / cold prefill timeout resilience.
+  - Bundled `AGENTS.md`, `CLAUDE.md`, and `skills/flutter-a2ui-mcp/SKILL.md`.
+
 ## 1.2.20
 
 - **Live Streaming Status & Low-GPU Generating Bar (`a2ui_chat_controller.dart`, `flutter_a2ui_mcp.dart`)**:

@@ -626,9 +626,11 @@ class LLMService {
         '</tool_call>\n'
         'Only use tool names listed below:\n',
       );
-      for (final tool in tools) {
+      for (final tool in sortToolsDeterministically(tools)) {
         sysBuffer.writeln('- ${tool.name}: ${tool.description}');
-        sysBuffer.writeln('  Input schema: ${jsonEncode(tool.inputSchema)}');
+        sysBuffer.writeln(
+          '  Input schema: ${jsonEncode(sanitizeSchemaForLlm(tool.inputSchema))}',
+        );
       }
     }
 
@@ -1264,18 +1266,80 @@ class LLMService {
     return openAiMsgs;
   }
 
+  /// Returns a new list of [tools] sorted deterministically by `name` (with
+  /// `description` as tie-breaker) so serialized tool schemas remain
+  /// byte-identical for KV prefix caching across async MCP server connects.
+  static List<MCPTool> sortToolsDeterministically(List<MCPTool> tools) {
+    final sorted = List<MCPTool>.from(tools);
+    sorted.sort((a, b) {
+      final cmp = a.name.compareTo(b.name);
+      if (cmp != 0) return cmp;
+      return (a.description ?? '').compareTo(b.description ?? '');
+    });
+    return sorted;
+  }
+
+  /// Builds deterministically ordered OpenAI tool definitions with sorted
+  /// nested JSON Schema keys. Visible for testing.
+  static List<openai.Tool> buildOpenAiTools(
+    List<MCPTool> tools, {
+    bool useNativeToolCall = true,
+  }) {
+    if (tools.isEmpty || !useNativeToolCall) return const [];
+    return sortToolsDeterministically(tools)
+        .map(
+          (t) => openai.Tool.function(
+            name: t.name,
+            description: t.description ?? '',
+            parameters: sanitizeSchemaForLlm(t.inputSchema),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  /// Attaches volatile per-turn context (such as current date/time, timezone,
+  /// or active dynamic skill instructions) to the last `user` message rather
+  /// than mutating the leading `system` prompt, preserving Disk KV prefix
+  /// caching across turns, days, and restarts.
+  static List<ChatMessage> attachDynamicContextToUserTurn(
+    List<ChatMessage> messages,
+    String? dynamicContext,
+  ) {
+    final trimmed = dynamicContext?.trim() ?? '';
+    if (trimmed.isEmpty) return messages;
+
+    final copy = List<ChatMessage>.from(messages);
+    final prefix = '[Runtime Context]\n$trimmed';
+    final lastUserIdx = copy.lastIndexWhere((m) => m.role == ChatRole.user);
+    if (lastUserIdx != -1) {
+      final existing = copy[lastUserIdx];
+      final newContent = existing.content.trim().isNotEmpty
+          ? '$prefix\n\n${existing.content}'
+          : prefix;
+      copy[lastUserIdx] = existing.copyWith(content: newContent);
+    } else {
+      copy.add(ChatMessage.user(prefix));
+    }
+    return copy;
+  }
+
   /// Cleans and sanitizes a tool input schema so that LLM providers (including Gemini,
   /// OpenAI, Anthropic, DeepInfra, and Ollama) receive standard, self-contained JSON Schemas
   /// without unresolved external `$ref` pointers (e.g. references to undefined schemas).
+  ///
+  /// Map keys are sorted alphabetically at every nesting level so serialized
+  /// tool JSON remains byte-identical for KV prefix caching.
   static Map<String, dynamic> sanitizeSchemaForLlm(
     Map<String, dynamic>? schema,
   ) {
     if (schema == null) {
-      return {'type': 'object', 'properties': <String, dynamic>{}};
+      return {'properties': <String, dynamic>{}, 'type': 'object'};
     }
     final result = <String, dynamic>{};
+    final sortedKeys = schema.keys.toList()..sort();
 
-    schema.forEach((key, val) {
+    for (final key in sortedKeys) {
+      final val = schema[key];
       if (key == r'$ref') {
         final refStr = val.toString().toLowerCase();
         if (refStr.contains('string')) {
@@ -1293,7 +1357,7 @@ class LLMService {
         } else {
           result['type'] = 'object';
         }
-        return;
+        continue;
       }
 
       if (val is Map<String, dynamic>) {
@@ -1312,13 +1376,14 @@ class LLMService {
       } else {
         result[key] = val;
       }
-    });
+    }
 
     if (!result.containsKey('type') && result.containsKey('properties')) {
       result['type'] = 'object';
     }
 
-    return result;
+    final finalKeys = result.keys.toList()..sort();
+    return <String, dynamic>{for (final k in finalKeys) k: result[k]};
   }
 
   static Future<LLMResponse> _generateOpenAIWithClient(
@@ -1330,18 +1395,10 @@ class LLMService {
   ) async {
     final openAiMsgs = _buildOpenAiChatMessages(messages, systemPrompt);
 
-    final List<openai.Tool> openAiTools = [];
-    if (tools.isNotEmpty && config.useNativeToolCall) {
-      for (final t in tools) {
-        openAiTools.add(
-          openai.Tool.function(
-            name: t.name,
-            description: t.description ?? '',
-            parameters: sanitizeSchemaForLlm(t.inputSchema),
-          ),
-        );
-      }
-    }
+    final openAiTools = buildOpenAiTools(
+      tools,
+      useNativeToolCall: config.useNativeToolCall,
+    );
 
     final model =
         config.model.trim().isNotEmpty ? config.model.trim() : 'gpt-4o-mini';
@@ -1643,18 +1700,10 @@ class LLMService {
   ) async* {
     final openAiMsgs = _buildOpenAiChatMessages(messages, systemPrompt);
 
-    final List<openai.Tool> openAiTools = [];
-    if (tools.isNotEmpty && config.useNativeToolCall) {
-      for (final t in tools) {
-        openAiTools.add(
-          openai.Tool.function(
-            name: t.name,
-            description: t.description ?? '',
-            parameters: sanitizeSchemaForLlm(t.inputSchema),
-          ),
-        );
-      }
-    }
+    final openAiTools = buildOpenAiTools(
+      tools,
+      useNativeToolCall: config.useNativeToolCall,
+    );
 
     final model =
         config.model.trim().isNotEmpty ? config.model.trim() : 'gpt-4o-mini';
@@ -1817,6 +1866,22 @@ class LLMService {
               if (fnArgs != null && fnArgs.isNotEmpty) {
                 (acc['arguments'] as StringBuffer).write(fnArgs);
               }
+            }
+          }
+
+          // Emit a zero-delta keep-alive tick on empty SSE heartbeat chunks so
+          // upstream stall timers reset during long cold prefills without
+          // overwriting any live [Hypura] status banner.
+          if ((content == null || content.isEmpty) &&
+              !isHypuraStatus &&
+              !choice.delta.hasReasoningContent &&
+              deltas == null &&
+              chunkFinish == null) {
+            final now = DateTime.now();
+            if (lastHeartbeatAt == null ||
+                now.difference(lastHeartbeatAt) >= heartbeatInterval) {
+              lastHeartbeatAt = now;
+              yield const LLMStreamChunk(textDelta: '');
             }
           }
         }
@@ -2248,7 +2313,7 @@ class LLMService {
 
     final List<anthropic.ToolDefinition> anthropicTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
-      for (final t in tools) {
+      for (final t in sortToolsDeterministically(tools)) {
         anthropicTools.add(
           anthropic.ToolDefinition.custom(
             anthropic.Tool(
@@ -2365,7 +2430,7 @@ class LLMService {
 
     final List<anthropic.ToolDefinition> anthropicTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
-      for (final t in tools) {
+      for (final t in sortToolsDeterministically(tools)) {
         anthropicTools.add(
           anthropic.ToolDefinition.custom(
             anthropic.Tool(
@@ -2538,7 +2603,7 @@ class LLMService {
     final List<gemini.Tool> geminiTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
       final declarations = <gemini.FunctionDeclaration>[];
-      for (final t in tools) {
+      for (final t in sortToolsDeterministically(tools)) {
         declarations.add(
           gemini.FunctionDeclaration(
             name: t.name,
@@ -3167,13 +3232,13 @@ class LLMService {
 
     final List<ollama.ToolDefinition> ollamaTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
-      for (final t in tools) {
+      for (final t in sortToolsDeterministically(tools)) {
         ollamaTools.add(
           ollama.ToolDefinition(
             function: ollama.ToolFunction(
               name: t.name,
               description: t.description ?? '',
-              parameters: t.inputSchema ?? {'type': 'object', 'properties': {}},
+              parameters: sanitizeSchemaForLlm(t.inputSchema),
             ),
           ),
         );
@@ -3259,7 +3324,7 @@ class LLMService {
 
     final List<ollama.ToolDefinition> ollamaTools = [];
     if (tools.isNotEmpty && config.useNativeToolCall) {
-      for (final t in tools) {
+      for (final t in sortToolsDeterministically(tools)) {
         ollamaTools.add(
           ollama.ToolDefinition(
             function: ollama.ToolFunction(
@@ -4416,6 +4481,14 @@ class _OpenAiCompatiblePatchClient extends http.BaseClient {
   static String _patchSseLine(String line) {
     final hasTrailingCr = line.endsWith('\r');
     final trimmed = line.trim();
+    if (trimmed.startsWith(':')) {
+      // Translate SSE comment keep-alive pings (`: keep-alive`) into a benign
+      // empty OpenAI delta chunk so downstream stream inactivity timers reset
+      // during long cold prefills (e.g. Hypura Disk KV snapshot creation).
+      const rewritten =
+          'data: {"id":"keepalive","object":"chat.completion.chunk","created":0,"model":"","choices":[{"index":0,"delta":{},"finish_reason":null}]}';
+      return hasTrailingCr ? '$rewritten\r' : rewritten;
+    }
     if (trimmed.startsWith('data:') && trimmed.length > 5) {
       final jsonStr = trimmed.substring(5).trim();
       if (jsonStr != '[DONE]' && jsonStr.isNotEmpty) {

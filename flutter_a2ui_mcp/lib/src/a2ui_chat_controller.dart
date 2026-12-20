@@ -627,13 +627,38 @@ class McpA2uiChatController extends ChangeNotifier {
     bool processedAny = false;
 
     // 0. Compile A2UI Express blocks (<a2ui>...</a2ui>) via a2ui_agent ExpressParser
-    if (_expressParser.hasFormatContent(text, complete: true)) {
-      final parts = _expressParser.unwrap(text);
+    final normalizedExpressText = _recoverMissingOpenA2uiTag(text);
+    if (_expressParser.hasFormatContent(normalizedExpressText, complete: true)) {
+      final parts = _expressParser.unwrap(normalizedExpressText);
       for (final part in parts) {
         if (part is a2ui_agent.RawA2uiPart && part.a2uiRaw.trim().isNotEmpty) {
           final surfaceIdRemap = <String, String>{};
           try {
-            final messages = _expressParser.compile(part.a2uiRaw);
+            List<dynamic> messages;
+            try {
+              messages = _expressParser.compile(part.a2uiRaw);
+            } catch (_) {
+              final repaired = _repairExpressSyntax(part.a2uiRaw);
+              if (repaired != part.a2uiRaw) {
+                try {
+                  messages = _expressParser.compile(repaired);
+                } catch (_) {
+                  final inlined = _repairExpressSyntax(
+                    part.a2uiRaw,
+                    inlineDataBindings: true,
+                  );
+                  if (inlined == repaired) rethrow;
+                  messages = _expressParser.compile(inlined);
+                }
+              } else {
+                final inlined = _repairExpressSyntax(
+                  part.a2uiRaw,
+                  inlineDataBindings: true,
+                );
+                if (inlined == part.a2uiRaw) rethrow;
+                messages = _expressParser.compile(inlined);
+              }
+            }
             for (final msg in messages) {
               if (_processDecodedPayload(
                 Map<String, dynamic>.from(msg.toJson()),
@@ -952,11 +977,451 @@ class McpA2uiChatController extends ChangeNotifier {
     caseSensitive: false,
   );
 
+  /// Recovers A2UI Express blocks where a small/local model emitted a closing
+  /// `</a2ui>` tag without the matching opening `<a2ui>` tag.
+  static String _recoverMissingOpenA2uiTag(String text) {
+    final openTag = RegExp(r'<a2ui(?:\s[^>]*)?>', caseSensitive: false);
+    final closeTag = RegExp(r'</a2ui\s*>', caseSensitive: false);
+    if (openTag.hasMatch(text)) return text;
+    final closeMatch = closeTag.firstMatch(text);
+    if (closeMatch == null) return text;
+
+    final prefix = text.substring(0, closeMatch.start);
+    final startPattern = RegExp(
+      r'(?:^|\n)[ \t]*(?:surface\s*\(|\$/[A-Za-z0-9_./-]+\s*=|root\s*=|[A-Za-z_]\w*\s*=\s*[A-Z]\w*\s*\()',
+    );
+    final startMatch = startPattern.firstMatch(prefix);
+    if (startMatch == null) return text;
+
+    final insertAt = text[startMatch.start] == '\n'
+        ? startMatch.start + 1
+        : startMatch.start;
+    return '${text.substring(0, insertAt)}<a2ui>\n${text.substring(insertAt)}';
+  }
+
+  /// Repairs common small-model A2UI Express syntax drift:
+  /// 1. Splits adjacent `$/... =` assignments placed on the same line.
+  /// 2. Rewrites component keyword args written with `:` instead of `=`
+  ///    (e.g. `WeatherChart(times: $/times, channels: [...])`), while leaving
+  ///    `:` inside `{...}` map literals, `[...]` lists, and quoted strings intact.
+  /// 3. When [inlineDataBindings] is true (stage-3 compile-failure fallback),
+  ///    inlines top-level literal `$/path = <literal>` bindings at read sites
+  ///    so custom components with static JSON schema types validate cleanly.
+  static String _repairExpressSyntax(
+    String raw, {
+    bool inlineDataBindings = false,
+  }) {
+    var repaired = raw.replaceAllMapped(
+      RegExp(r'(\]|\}|"|\d)\s+(\$/[A-Za-z0-9_./-]+\s*=)'),
+      (m) => '${m.group(1)}\n${m.group(2)}',
+    );
+
+    final out = StringBuffer();
+    bool inString = false;
+    bool escape = false;
+    final delimiters = <String>[];
+    int i = 0;
+    bool afterArgStart = false;
+
+    bool isIdentStart(String ch) => RegExp(r'[A-Za-z_]').hasMatch(ch);
+    bool isIdentPart(String ch) => RegExp(r'[A-Za-z0-9_]').hasMatch(ch);
+
+    while (i < repaired.length) {
+      final ch = repaired[i];
+      if (inString) {
+        out.write(ch);
+        if (escape) {
+          escape = false;
+        } else if (ch == r'\') {
+          escape = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        i++;
+        continue;
+      }
+
+      if (ch == '"') {
+        inString = true;
+        afterArgStart = false;
+        out.write(ch);
+        i++;
+        continue;
+      }
+
+      if (ch == '(') {
+        delimiters.add('(');
+        afterArgStart = true;
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (ch == ')') {
+        if (delimiters.isNotEmpty && delimiters.last == '(') {
+          delimiters.removeLast();
+        }
+        afterArgStart = false;
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (ch == '[') {
+        delimiters.add('[');
+        afterArgStart = false;
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (ch == ']') {
+        if (delimiters.isNotEmpty && delimiters.last == '[') {
+          delimiters.removeLast();
+        }
+        afterArgStart = false;
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (ch == '{') {
+        delimiters.add('{');
+        afterArgStart = false;
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (ch == '}') {
+        if (delimiters.isNotEmpty && delimiters.last == '{') {
+          delimiters.removeLast();
+        }
+        afterArgStart = false;
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (ch == ',') {
+        if (delimiters.isNotEmpty && delimiters.last == '(') {
+          afterArgStart = true;
+        }
+        out.write(ch);
+        i++;
+        continue;
+      }
+
+      if (delimiters.isNotEmpty &&
+          delimiters.last == '(' &&
+          afterArgStart &&
+          isIdentStart(ch)) {
+        final start = i;
+        while (i < repaired.length && isIdentPart(repaired[i])) {
+          i++;
+        }
+        final ident = repaired.substring(start, i);
+        var j = i;
+        while (j < repaired.length && (repaired[j] == ' ' || repaired[j] == '\t')) {
+          j++;
+        }
+        if (j < repaired.length &&
+            repaired[j] == ':' &&
+            (j + 1 >= repaired.length || repaired[j + 1] != ':')) {
+          out.write(ident);
+          out.write('=');
+          i = j + 1;
+          afterArgStart = false;
+          continue;
+        }
+        out.write(ident);
+        afterArgStart = false;
+        continue;
+      }
+
+      if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+        afterArgStart = false;
+      }
+      out.write(ch);
+      i++;
+    }
+
+    final syntaxRepaired = out.toString();
+    if (!inlineDataBindings) return syntaxRepaired;
+    return _inlineLiteralDataBindings(syntaxRepaired);
+  }
+
+  static bool _isDataPathChar(String ch) =>
+      RegExp(r'[A-Za-z0-9_./-]').hasMatch(ch);
+
+  static bool _isPureLiteralRhs(String rhs) {
+    final trimmed = rhs.trim();
+    if (trimmed.isEmpty) return false;
+    final first = trimmed[0];
+    final startsValid =
+        first == '[' ||
+        first == '{' ||
+        first == '"' ||
+        first == '-' ||
+        (first.codeUnitAt(0) >= 48 && first.codeUnitAt(0) <= 57) ||
+        trimmed == 'true' ||
+        trimmed == 'false' ||
+        trimmed == 'null';
+    if (!startsValid) return false;
+
+    bool inString = false;
+    bool escape = false;
+    for (int i = 0; i < trimmed.length; i++) {
+      final ch = trimmed[i];
+      if (inString) {
+        if (escape) {
+          escape = false;
+        } else if (ch == r'\') {
+          escape = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == '"') {
+        inString = true;
+        continue;
+      }
+      if (ch == '(' || ch == r'$') return false;
+    }
+    return !inString;
+  }
+
+  static bool _isTwoWayBindingPropBefore(String source, int tokenStart) {
+    var k = tokenStart - 1;
+    while (k >= 0 && (source[k] == ' ' || source[k] == '\t')) {
+      k--;
+    }
+    if (k < 0 || source[k] != '=') return false;
+    if (k > 0) {
+      final prev = source[k - 1];
+      if (prev == '=' || prev == '!' || prev == '<' || prev == '>') {
+        return false;
+      }
+    }
+    k--;
+    while (k >= 0 && (source[k] == ' ' || source[k] == '\t')) {
+      k--;
+    }
+    final end = k + 1;
+    while (k >= 0 && RegExp(r'[A-Za-z0-9_]').hasMatch(source[k])) {
+      k--;
+    }
+    final prop = source.substring(k + 1, end);
+    return prop == 'value' || prop == 'checked' || prop == 'selection';
+  }
+
+  /// Collects top-level literal `$/path = <literal>` assignments and inlines
+  /// them at read sites while preserving LHS assignment targets and two-way
+  /// input bindings (`value=`, `checked=`, `selection=`).
+  static String _inlineLiteralDataBindings(String source) {
+    final bindings = <String, String>{};
+    bool inString = false;
+    bool escape = false;
+    final delimiters = <String>[];
+    bool atLineStart = true;
+    int i = 0;
+
+    while (i < source.length) {
+      final ch = source[i];
+      if (inString) {
+        if (escape) {
+          escape = false;
+        } else if (ch == r'\') {
+          escape = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        i++;
+        continue;
+      }
+
+      if (atLineStart &&
+          delimiters.isEmpty &&
+          ch == r'$' &&
+          i + 1 < source.length &&
+          source[i + 1] == '/') {
+        final pathStart = i;
+        var p = i + 2;
+        while (p < source.length && _isDataPathChar(source[p])) {
+          p++;
+        }
+        if (p > i + 2) {
+          final path = source.substring(pathStart, p);
+          var q = p;
+          while (q < source.length && (source[q] == ' ' || source[q] == '\t')) {
+            q++;
+          }
+          if (q < source.length &&
+              source[q] == '=' &&
+              (q + 1 >= source.length || source[q + 1] != '=')) {
+            q++;
+            while (q < source.length &&
+                (source[q] == ' ' || source[q] == '\t')) {
+              q++;
+            }
+            final rhsStart = q;
+            final rhsDelims = <String>[];
+            bool rhsInString = false;
+            bool rhsEscape = false;
+            while (q < source.length) {
+              final rch = source[q];
+              if (rhsInString) {
+                if (rhsEscape) {
+                  rhsEscape = false;
+                } else if (rch == r'\') {
+                  rhsEscape = true;
+                } else if (rch == '"') {
+                  rhsInString = false;
+                }
+                q++;
+                continue;
+              }
+              if (rch == '"') {
+                rhsInString = true;
+                q++;
+                continue;
+              }
+              if (rch == '(' || rch == '[' || rch == '{') {
+                rhsDelims.add(rch);
+                q++;
+                continue;
+              }
+              if (rch == ')' || rch == ']' || rch == '}') {
+                if (rhsDelims.isNotEmpty) {
+                  final top = rhsDelims.last;
+                  if ((top == '(' && rch == ')') ||
+                      (top == '[' && rch == ']') ||
+                      (top == '{' && rch == '}')) {
+                    rhsDelims.removeLast();
+                  }
+                }
+                q++;
+                continue;
+              }
+              if (rhsDelims.isEmpty && (rch == '\n' || rch == '\r')) {
+                break;
+              }
+              q++;
+            }
+            final rhs = source.substring(rhsStart, q).trim();
+            if (_isPureLiteralRhs(rhs)) {
+              bindings[path] = rhs;
+            }
+            i = q;
+            if (i < source.length && source[i] == '\r') i++;
+            if (i < source.length && source[i] == '\n') {
+              i++;
+              atLineStart = true;
+            } else {
+              atLineStart = false;
+            }
+            continue;
+          }
+        }
+      }
+
+      if (ch == '"') {
+        inString = true;
+        atLineStart = false;
+        i++;
+        continue;
+      }
+      if (ch == '(' || ch == '[' || ch == '{') {
+        delimiters.add(ch);
+        atLineStart = false;
+        i++;
+        continue;
+      }
+      if (ch == ')' || ch == ']' || ch == '}') {
+        if (delimiters.isNotEmpty) {
+          final top = delimiters.last;
+          if ((top == '(' && ch == ')') ||
+              (top == '[' && ch == ']') ||
+              (top == '{' && ch == '}')) {
+            delimiters.removeLast();
+          }
+        }
+        atLineStart = false;
+        i++;
+        continue;
+      }
+      if (ch == '\n') {
+        atLineStart = true;
+      } else if (ch != ' ' && ch != '\t' && ch != '\r') {
+        atLineStart = false;
+      }
+      i++;
+    }
+
+    if (bindings.isEmpty) return source;
+
+    final out = StringBuffer();
+    inString = false;
+    escape = false;
+    i = 0;
+
+    while (i < source.length) {
+      final ch = source[i];
+      if (inString) {
+        out.write(ch);
+        if (escape) {
+          escape = false;
+        } else if (ch == r'\') {
+          escape = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        i++;
+        continue;
+      }
+      if (ch == '"') {
+        inString = true;
+        out.write(ch);
+        i++;
+        continue;
+      }
+      if (ch == r'$' && i + 1 < source.length && source[i + 1] == '/') {
+        final start = i;
+        var p = i + 2;
+        while (p < source.length && _isDataPathChar(source[p])) {
+          p++;
+        }
+        if (p > i + 2) {
+          final token = source.substring(start, p);
+          final replacement = bindings[token];
+          if (replacement != null) {
+            var q = p;
+            while (q < source.length &&
+                (source[q] == ' ' || source[q] == '\t')) {
+              q++;
+            }
+            final isLhs =
+                q < source.length &&
+                source[q] == '=' &&
+                (q + 1 >= source.length || source[q + 1] != '=');
+            if (!isLhs && !_isTwoWayBindingPropBefore(source, start)) {
+              out.write(replacement);
+              i = p;
+              continue;
+            }
+          }
+          out.write(token);
+          i = p;
+          continue;
+        }
+      }
+      out.write(ch);
+      i++;
+    }
+
+    return out.toString();
+  }
+
   /// Strips A2UI Express (`<a2ui>`) and JSON code blocks so they are not displayed in the chat view.
   static String sanitizeAssistantText(String raw) => _sanitizeAssistantText(raw);
 
   static String _sanitizeAssistantText(String raw) {
-    String cleaned = raw;
+    String cleaned = _recoverMissingOpenA2uiTag(raw);
     // Strip closed A2UI Express, tool_call, and JSON blocks first
     cleaned = cleaned.replaceAll(_a2uiJsonBlockRegex, '');
     // Strip in-progress code blocks and tags during streaming

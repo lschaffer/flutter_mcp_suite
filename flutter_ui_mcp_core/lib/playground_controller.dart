@@ -747,6 +747,20 @@ class PlaygroundController extends ChangeNotifier {
 
   final List<SkillDefinition> _dynamicSkills = [];
   final Set<String> _activeSkillNames = {};
+  String? _dynamicTurnContext;
+
+  /// Optional volatile per-turn context (e.g. current date/time, timezone, or
+  /// active workspace metadata) injected onto the trailing `user` message
+  /// instead of the leading `system` prompt so Disk KV prefix caches stay warm.
+  String? get dynamicTurnContext => _dynamicTurnContext;
+  set dynamicTurnContext(String? val) {
+    final normalized = (val != null && val.trim().isNotEmpty)
+        ? val.trim()
+        : null;
+    if (_dynamicTurnContext == normalized) return;
+    _dynamicTurnContext = normalized;
+    notifyListeners();
+  }
 
   final List<ChatContentPart> _pendingParts = [];
 
@@ -2830,33 +2844,8 @@ class PlaygroundController extends ChangeNotifier {
         }
 
         if (!_chatMode) {
-          // Append active skill instructions if present
-          if (_activeSkill != null &&
-              _activeSkill!.skillDef.trim().isNotEmpty) {
-            systemPrompt +=
-                '\n\n### Active Skill (${_activeSkill!.name}):\n${_activeSkill!.skillDef.trim()}';
-          }
-
-          // Append active dynamic skill instructions if present
-          for (final skill in _dynamicSkills) {
-            if (_activeSkillNames.contains(skill.name) &&
-                (skill.systemPrompt?.trim().isNotEmpty ?? false)) {
-              systemPrompt +=
-                  '\n\n### Active Skill (${skill.name}):\n${skill.systemPrompt!.trim()}';
-            }
-          }
-          if (_dynamicSkills.isNotEmpty) {
-            systemPrompt +=
-                '\n\nAvailable Dynamic Skills (call activate_skills to activate):\n';
-            for (final s in _dynamicSkills) {
-              final status = _activeSkillNames.contains(s.name)
-                  ? '[Active]'
-                  : '[Inactive]';
-              systemPrompt += '- ${s.name} $status: ${s.description}\n';
-            }
-          }
-
-          // Inject short instructions into the system prompt to guide tool execution and loop prevention
+          // Inject static tool-calling rules before variable skill/tool sections
+          // so the leading system prompt prefix remains byte-identical for KV caching.
           if (_injectToolCallingRules) {
             systemPrompt +=
                 '\n\n'
@@ -2864,6 +2853,26 @@ class PlaygroundController extends ChangeNotifier {
                 '- Each tool execution result is returned in a JSON structure: {"tool": "name", "id": "unique_id", "tool_executed": true, "tool_result": ...}.\n'
                 '- Once a tool has been successfully executed (tool_executed is true), you must NEVER call that tool with the same "id" or parameters again.\n'
                 '- Instead, formulate your final response to the user using the result provided in tool_result.';
+          }
+
+          // Append static active skill instructions if present
+          if (_activeSkill != null &&
+              _activeSkill!.skillDef.trim().isNotEmpty) {
+            systemPrompt +=
+                '\n\n### Active Skill (${_activeSkill!.name}):\n${_activeSkill!.skillDef.trim()}';
+          }
+
+          // List dynamic skills deterministically by name without volatile
+          // [Active]/[Inactive] flags so activating a skill does not invalidate
+          // the cached system+tools prefix on Hypura / llama.cpp.
+          if (_dynamicSkills.isNotEmpty) {
+            final sortedSkills = List<SkillDefinition>.from(_dynamicSkills)
+              ..sort((a, b) => a.name.compareTo(b.name));
+            systemPrompt +=
+                '\n\nAvailable Dynamic Skills (call activate_skills to activate):\n';
+            for (final s in sortedSkills) {
+              systemPrompt += '- ${s.name}: ${s.description}\n';
+            }
           }
         }
 
@@ -3097,22 +3106,24 @@ class PlaygroundController extends ChangeNotifier {
           allAvailableTools.add(delegateTool.toMCPTool());
         }
 
-        final List<MCPTool> activeStepTools = allAvailableTools.where((t) {
-          if (stepEnabled != null) {
-            return stepEnabled.contains(t.name);
-          }
-          if (_progressiveMcpDiscovery &&
-              (t.name == 'mcp_list_tools' || t.name == 'mcp_call_tool')) {
-            return true;
-          }
-          if (_enableEpisodicMemory && t.name == 'retrieve_memory') return true;
-          if (_enableSubAgents && t.name == 'delegate_task') return true;
-          if (_dynamicSkills.isNotEmpty &&
-              (t.name == 'activate_skills' || t.name == 'deactivate_skills')) {
-            return true;
-          }
-          return _enabledToolNames.contains(t.name);
-        }).toList();
+        final List<MCPTool> activeStepTools = LLMService.sortToolsDeterministically(
+          allAvailableTools.where((t) {
+            if (stepEnabled != null) {
+              return stepEnabled.contains(t.name);
+            }
+            if (_progressiveMcpDiscovery &&
+                (t.name == 'mcp_list_tools' || t.name == 'mcp_call_tool')) {
+              return true;
+            }
+            if (_enableEpisodicMemory && t.name == 'retrieve_memory') return true;
+            if (_enableSubAgents && t.name == 'delegate_task') return true;
+            if (_dynamicSkills.isNotEmpty &&
+                (t.name == 'activate_skills' || t.name == 'deactivate_skills')) {
+              return true;
+            }
+            return _enabledToolNames.contains(t.name);
+          }).toList(),
+        );
 
         if (stepHasTools &&
             activeStepTools.isNotEmpty &&
@@ -3125,7 +3136,7 @@ class PlaygroundController extends ChangeNotifier {
             }
             if (tool.inputSchema != null) {
               systemPrompt +=
-                  '  Input Schema: ${jsonEncode(tool.inputSchema)}\n';
+                  '  Input Schema: ${jsonEncode(LLMService.sanitizeSchemaForLlm(tool.inputSchema))}\n';
             }
           }
         }
@@ -3172,10 +3183,37 @@ class PlaygroundController extends ChangeNotifier {
             mcpTools.addAll(activeStepTools);
           }
 
-          final List<ChatMessage> requestMsgs = await _preprocessMessagesForLlm(
-            _messages,
-            activeLlmConfig.isMultiModal,
-          );
+          final volatileParts = <String>[];
+          if (_dynamicTurnContext != null &&
+              _dynamicTurnContext!.trim().isNotEmpty) {
+            volatileParts.add(_dynamicTurnContext!.trim());
+          }
+          if (!_chatMode && _activeSkillNames.isNotEmpty) {
+            final sortedActiveSkills = _dynamicSkills
+                .where((s) => _activeSkillNames.contains(s.name))
+                .toList()
+              ..sort((a, b) => a.name.compareTo(b.name));
+            if (sortedActiveSkills.isNotEmpty) {
+              final names = sortedActiveSkills.map((s) => s.name).join(', ');
+              volatileParts.add('Active Dynamic Skills: $names');
+              for (final skill in sortedActiveSkills) {
+                final prompt = skill.systemPrompt?.trim() ?? '';
+                if (prompt.isNotEmpty) {
+                  volatileParts.add(
+                    '### Active Skill (${skill.name}):\n$prompt',
+                  );
+                }
+              }
+            }
+          }
+          final List<ChatMessage> requestMsgs =
+              LLMService.attachDynamicContextToUserTurn(
+                await _preprocessMessagesForLlm(
+                  _messages,
+                  activeLlmConfig.isMultiModal,
+                ),
+                volatileParts.isNotEmpty ? volatileParts.join('\n\n') : null,
+              );
           if (_forceNoToolCallsNextTurn && _forcedNoToolHintNextTurn != null) {
             requestMsgs.add(
               ChatMessage(

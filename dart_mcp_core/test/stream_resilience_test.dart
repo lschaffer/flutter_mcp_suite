@@ -774,4 +774,182 @@ void main() {
       },
     );
   });
+
+  group('Todo #31: Deterministic Disk KV prefix & SSE keep-alive', () {
+    test(
+      'buildOpenAiTools produces byte-identical JSON regardless of tool or schema key insertion order',
+      () {
+        final toolsA = [
+          const MCPTool(
+            name: 'zebra_tool',
+            description: 'Runs Z',
+            inputSchema: {
+              'type': 'object',
+              'required': ['b', 'a'],
+              'properties': {
+                'z_prop': {'description': 'Z', 'type': 'string'},
+                'a_prop': {'type': 'integer', 'description': 'A'},
+              },
+            },
+          ),
+          const MCPTool(
+            name: 'alpha_tool',
+            description: 'Runs A',
+            inputSchema: {
+              'properties': {
+                'second': {'type': 'boolean'},
+                'first': {'type': 'string'},
+              },
+            },
+          ),
+        ];
+        final toolsB = [
+          const MCPTool(
+            name: 'alpha_tool',
+            description: 'Runs A',
+            inputSchema: {
+              'properties': {
+                'first': {'type': 'string'},
+                'second': {'type': 'boolean'},
+              },
+            },
+          ),
+          const MCPTool(
+            name: 'zebra_tool',
+            description: 'Runs Z',
+            inputSchema: {
+              'properties': {
+                'a_prop': {'description': 'A', 'type': 'integer'},
+                'z_prop': {'type': 'string', 'description': 'Z'},
+              },
+              'required': ['b', 'a'],
+              'type': 'object',
+            },
+          ),
+        ];
+
+        final jsonA = jsonEncode(
+          LLMService.buildOpenAiTools(toolsA).map((t) => t.toJson()).toList(),
+        );
+        final jsonB = jsonEncode(
+          LLMService.buildOpenAiTools(toolsB).map((t) => t.toJson()).toList(),
+        );
+
+        expect(jsonA, equals(jsonB));
+        expect(
+          jsonA.indexOf('alpha_tool'),
+          lessThan(jsonA.indexOf('zebra_tool')),
+        );
+      },
+    );
+
+    test(
+      'attachDynamicContextToUserTurn keeps leading system prompt static and prefixes the last user turn',
+      () {
+        final messages = [
+          ChatMessage.system('Static system prompt'),
+          ChatMessage.user('First question'),
+          ChatMessage.assistant('First answer'),
+          ChatMessage.user('Second question'),
+        ];
+
+        final updated = LLMService.attachDynamicContextToUserTurn(
+          messages,
+          'Current Date: 2026-12-20\nTimezone: Europe/Vienna',
+        );
+
+        expect(updated.first.role, equals(ChatRole.system));
+        expect(updated.first.content, equals('Static system prompt'));
+        expect(updated[1].content, equals('First question'));
+        expect(
+          updated.last.content,
+          contains('[Runtime Context]\nCurrent Date: 2026-12-20'),
+        );
+        expect(updated.last.content, endsWith('Second question'));
+      },
+    );
+
+    test(
+      'SSE comment keep-alive pings and [Hypura] progress chunks prevent inactivity timeout across long prefill',
+      () async {
+        LLMService.clearCache();
+        final sseCtrl = StreamController<List<int>>();
+
+        LLMService.httpClientFactory = () => _FakeStreamHttpClient((_) async {
+              return http.StreamedResponse(
+                sseCtrl.stream,
+                200,
+                headers: {'content-type': 'text/event-stream'},
+              );
+            });
+
+        const config = LlmConfig(
+          provider: LlmProvider.openaiCompatible,
+          baseUrl: 'http://127.0.0.1:8089/v1',
+          model: 'qwen4-35b-a3b-q4_k_m',
+          apiKey: '',
+          useStreaming: true,
+          timeoutSeconds: 1,
+        );
+
+        final streamFuture = LLMService.generateStream(
+          config: config,
+          messages: [ChatMessage.user('Prefill test')],
+          tools: const [],
+        ).toList();
+
+        // Emit keep-alive comments & [Hypura] status lines totaling >1.0s
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        sseCtrl.add(utf8.encode(': keep-alive\n\n'));
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        sseCtrl.add(
+          utf8.encode(
+            'data: ${jsonEncode({
+              'id': 'chatcmpl-ka-1',
+              'object': 'chat.completion.chunk',
+              'created': 1766143000,
+              'model': 'qwen4-35b-a3b-q4_k_m',
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {
+                    'reasoning_content': '[Hypura] Prefill: 4096/8192 tokens (50%)',
+                  },
+                  'finish_reason': null,
+                },
+              ],
+            })}\n\n',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        sseCtrl.add(
+          utf8.encode(
+            'data: ${jsonEncode({
+              'id': 'chatcmpl-ka-2',
+              'object': 'chat.completion.chunk',
+              'created': 1766143001,
+              'model': 'qwen4-35b-a3b-q4_k_m',
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'content': 'Done.'},
+                  'finish_reason': 'stop',
+                },
+              ],
+            })}\n\ndata: [DONE]\n\n',
+          ),
+        );
+        await sseCtrl.close();
+
+        final chunks = await streamFuture;
+        expect(
+          chunks.any((c) => c.statusMessage == 'Prefill: 4096/8192 tokens (50%)'),
+          isTrue,
+        );
+        final done = chunks.lastWhere((c) => c.isDone);
+        expect(done.finalResponse?.text, equals('Done.'));
+        expect(done.finalResponse?.hadReasoning, isFalse);
+      },
+    );
+  });
 }

@@ -1,3 +1,13 @@
+## 1.5.37
+
+* **Deterministic `system` + `tools` Prefix for Disk KV Caching (`playground_controller.dart`)**:
+  * Ordered static system prompt blocks deterministically (base prompt, tool rules, static active skill, alphabetically sorted dynamic skills without mutable `[Active]`/`[Inactive]` flags, and sorted non-native tool schemas with sorted keys).
+  * Sorted `activeStepTools` via `LLMService.sortToolsDeterministically`.
+  * Added `PlaygroundController.dynamicTurnContext` and moved volatile active dynamic skill instructions and runtime/date context onto the trailing `user` turn via `LLMService.attachDynamicContextToUserTurn`.
+* **Agent Discovery, Dependency Upgrade & Tests**:
+  * Bundled `AGENTS.md`, `CLAUDE.md`, and `skills/flutter-ui-mcp-core/SKILL.md`.
+  * Upgraded `dart_mcp_core` (`^1.5.31`) and added `test/todo_31_kv_prefix_test.dart`.
+
 ## 1.5.36
 
 * **Live Hypura Prefill Progress UI (`playground_controller.dart`, `chat_bubble.dart`, `agent_inspector.dart`)**:

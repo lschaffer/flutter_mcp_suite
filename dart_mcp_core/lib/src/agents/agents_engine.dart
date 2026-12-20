@@ -528,13 +528,22 @@ class McpAgentEngine {
 
     controller = StreamController<LLMStreamChunk>(
       onListen: () {
+        bool sawContentToken = false;
         resetTimer(firstTokenTimeout, isInterChunk: false);
         sub = source.listen(
           (chunk) {
-            final isMeaningful = chunk.textDelta.isNotEmpty ||
-                (chunk.statusMessage != null && chunk.statusMessage!.isNotEmpty) ||
-                chunk.isDone;
-            if (isMeaningful) {
+            if (chunk.textDelta.isNotEmpty) {
+              sawContentToken = true;
+              resetTimer(interChunkTimeout, isInterChunk: true);
+            } else if (!sawContentToken) {
+              // Keep the generous firstTokenTimeout active across prefill
+              // status updates and SSE keep-alive ticks so long cold prefills
+              // finish persisting Disk KV snapshots without premature aborts.
+              resetTimer(firstTokenTimeout, isInterChunk: false);
+            } else if ((chunk.statusMessage != null &&
+                    chunk.statusMessage!.isNotEmpty) ||
+                chunk.isDone ||
+                chunk.textDelta.isEmpty) {
               resetTimer(interChunkTimeout, isInterChunk: true);
             }
             if (!controller.isClosed) {
@@ -1181,6 +1190,10 @@ class McpAgentEngine {
         allTools.addAll(localTools.map((t) => t.toMCPTool()));
         allTools.addAll(mcpManager.availableTools);
       }
+      final sortedAllTools = LLMService.sortToolsDeterministically(allTools);
+      allTools
+        ..clear()
+        ..addAll(sortedAllTools);
 
       final allHooks = [...hooks, ...agent.hooks];
 
@@ -1204,7 +1217,9 @@ class McpAgentEngine {
           'you must NEVER call that tool with the same "id" or parameters again.\n'
           '- Instead, formulate your final response to the user using the result provided in tool_result.';
 
-      for (final skill in agent.skills) {
+      final sortedAlwaysOnSkills = List<SkillDefinition>.from(agent.skills)
+        ..sort((a, b) => a.name.compareTo(b.name));
+      for (final skill in sortedAlwaysOnSkills) {
         if (skill.isAlwaysOn &&
             skill.systemPrompt != null &&
             skill.systemPrompt!.isNotEmpty) {
@@ -1213,9 +1228,11 @@ class McpAgentEngine {
         }
       }
       if (dynamicSkillsMap.isNotEmpty) {
+        final sortedDynamicSkills = dynamicSkillsMap.values.toList()
+          ..sort((a, b) => a.name.compareTo(b.name));
         effectiveSystem +=
             '\n\nAvailable Dynamic Skills (activate on demand via activate_skills):\n';
-        for (final skill in dynamicSkillsMap.values) {
+        for (final skill in sortedDynamicSkills) {
           effectiveSystem += '- ${skill.name}: ${skill.description}\n';
         }
       }
@@ -1230,7 +1247,7 @@ class McpAgentEngine {
           }
           if (tool.inputSchema != null) {
             effectiveSystem +=
-                '  Input Schema: ${jsonEncode(tool.inputSchema)}\n';
+                '  Input Schema: ${jsonEncode(LLMService.sanitizeSchemaForLlm(tool.inputSchema))}\n';
           }
         }
       }

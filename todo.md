@@ -771,14 +771,14 @@ On hybrid recurrent/DeltaNet models (such as **`Qwen4-35B-A3B`** on **Hypura v0.
 4. **Client disconnect during long cold prefill**: If a client drops the SSE stream at ~80% prefill before the server finishes saving the system+tools Disk KV checkpoint, the next retry starts over from `0`.
 
 ### Required Changes
-- [ ] **1. Deterministic tool schema ordering (`dart_mcp_core` & `flutter_ui_mcp_core`):**
+- [x] **1. Deterministic tool schema ordering (`dart_mcp_core` & `flutter_ui_mcp_core`):**
   - Sort the outgoing `tools` list deterministically by `tool.name` (and preserve deterministic key ordering in tool parameter schemas) before passing to `LLMService.generate` / `LLMService.generateStream` (in both `PlaygroundController` and `McpAgentEngine`, or centrally inside `LLMService._buildOpenAiTools`).
-- [ ] **2. Keep volatile date/time & session metadata out of the `system` prompt:**
+- [x] **2. Keep volatile date/time & session metadata out of the `system` prompt:**
   - Never inject `DateTime.now()` / current date / session timestamps into the leading `system` prompt block.
   - When temporal context (today's date, timezone, current workspace/file context) is needed by the model, inject it as a concise prefix on the **first `user` message** (or trailing per-turn context message) — *after* the static `system` + `tools` block so the 34K+ prefix remains 100% cacheable across days and restarts.
   - Also sort `_dynamicSkills` deterministically by `name` in `playground_controller.dart` (lines 2841–2857) and avoid mutating static prefix sections unnecessarily.
-- [ ] **3. Ensure SSE keep-alive / `[Hypura]` progress chunks reset stream inactivity timeout:**
+- [x] **3. Ensure SSE keep-alive / `[Hypura]` progress chunks reset stream inactivity timeout:**
   - Verify `timedStream` (`llm_service.dart` line 1380) treats every SSE chunk (including empty heartbeat chunks and `[Hypura] Prefill: ...` `reasoning_content` chunks emitted every chunk / 10s) as activity so long 7–10 min cold prefills never get aborted prematurely by the client before Hypura persists the Disk KV snapshot.
-- [ ] **4. Unit Tests (`dart_mcp_core/test/` & `flutter_ui_mcp_core/test/`):**
+- [x] **4. Unit Tests (`dart_mcp_core/test/` & `flutter_ui_mcp_core/test/`):**
   - Verify two calls with the same MCP tools registered in different insertion orders produce **byte-identical** serialized OpenAI `tools` JSON payloads.
   - Verify dynamic date/context metadata is placed in the user turn rather than mutating the leading `system` message.

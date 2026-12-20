@@ -1,3 +1,9 @@
+## 1.5.37
+
+* **Synchronized Suite Upgrade & Agent Discovery Docs**:
+  * Upgraded `dart_mcp_core` (`^1.5.31`) and `flutter_ui_mcp_core` (`^1.5.37`) with deterministic tool/schema ordering for Disk KV prefix caching, volatile dynamic context on user turns, and SSE keep-alive / cold prefill timeout resilience.
+  * Bundled `AGENTS.md`, `CLAUDE.md`, and `skills/flutter-ui-mcp/SKILL.md`.
+
 ## 1.5.36
 
 * **Synchronized Suite Upgrade**:
