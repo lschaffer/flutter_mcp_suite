@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dart_mcp_core/dart_mcp_core.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
@@ -522,6 +524,121 @@ void main() {
       final authEvent = events.whereType<ClaudeAuthStatusEvent>().single;
       expect(authEvent.loggedIn, isTrue);
       expect(authEvent.tokenSource, 'Claude Pro');
+    });
+  });
+
+  group('ClaudeCodeService path resolution & Windows .cmd quoting (Todo #32)', () {
+    test('resolves claude binary inside directory and strips surrounding quotes', () {
+      final tmpDir = Directory.systemTemp.createTempSync('cc_dir_test_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+      final fileName = Platform.isWindows ? 'claude.cmd' : 'claude';
+      final fakeBin = File(p.join(tmpDir.path, fileName))
+        ..writeAsStringSync('@echo off\r\necho 2.1.1\r\n');
+
+      final svc = ClaudeCodeService();
+      expect(
+        svc.findClaudeCliPath(customPath: tmpDir.path),
+        fakeBin.path,
+      );
+      expect(
+        svc.findClaudeCliPath(customPath: '"${tmpDir.path}"'),
+        fakeBin.path,
+      );
+    });
+
+    test('prefers claude.exe over claude.cmd inside a directory on Windows', () {
+      if (!Platform.isWindows) return;
+      final tmpDir = Directory.systemTemp.createTempSync('cc_exe_pref_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+      File(p.join(tmpDir.path, 'claude.cmd')).writeAsStringSync('@echo cmd\r\n');
+      final exe = File(p.join(tmpDir.path, 'claude.exe'))
+        ..writeAsStringSync('stub');
+
+      final svc = ClaudeCodeService();
+      expect(svc.findClaudeCliPath(customPath: tmpDir.path), exe.path);
+    });
+
+    test('rejects a directory containing no claude binary without falling through to PATH', () {
+      final emptyDir = Directory.systemTemp.createTempSync('cc_empty_dir_');
+      addTearDown(() => emptyDir.deleteSync(recursive: true));
+
+      final svc = ClaudeCodeService();
+      expect(svc.findClaudeCliPath(customPath: emptyDir.path), isNull);
+      expect(svc.findClaudeCliPath(customPath: '"${emptyDir.path}"'), isNull);
+    });
+
+    test('Windows .cmd spawn handles spaces in both script path and arguments', () async {
+      if (!Platform.isWindows) return;
+      final root = Directory.systemTemp.createTempSync('cc_spaced_root_');
+      addTearDown(() => root.deleteSync(recursive: true));
+
+      final spacedDir = Directory(p.join(root.path, 'tealkit space test'))
+        ..createSync(recursive: true);
+      final cmdFile = File(p.join(spacedDir.path, 'claude.cmd'))
+        ..writeAsStringSync(
+          '@echo off\r\n'
+          'if "%~1"=="--version" (\r\n'
+          '  echo 2.1.999\r\n'
+          ') else (\r\n'
+          '  echo ARG1=%~1\r\n'
+          ')\r\n',
+        );
+
+      // Without cli.js, falls back to ComSpec /d /c call
+      final fallback = ClaudeCodeService.resolveSpawnCommand(
+        cmdFile.path,
+        const ['--version'],
+      );
+      expect(fallback.executable.toLowerCase(), contains('cmd'));
+      expect(fallback.arguments.take(4).toList(), ['/d', '/c', 'call', cmdFile.path]);
+
+      // Probe version with spaced path succeeds cleanly
+      final svc = ClaudeCodeService();
+      expect(await svc.probeVersion(customPath: cmdFile.path), '2.1.999');
+
+      // Spawning with an argument that also contains spaces stays intact
+      final spacedArgCmd = ClaudeCodeService.resolveSpawnCommand(
+        cmdFile.path,
+        const ['hello world arg'],
+      );
+      final res = await Process.run(
+        spacedArgCmd.executable,
+        spacedArgCmd.arguments,
+        runInShell: false,
+      );
+      expect(res.exitCode, 0);
+      expect(res.stdout.toString(), contains('ARG1=hello world arg'));
+    });
+
+    test('Windows resolveSpawnCommand invokes node.exe + cli.js directly when present', () {
+      if (!Platform.isWindows) return;
+      final tmpDir = Directory.systemTemp.createTempSync('cc_node_direct_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+
+      final cmdFile = File(p.join(tmpDir.path, 'claude.cmd'))
+        ..writeAsStringSync('@echo off\r\n');
+      final nodeExe = File(p.join(tmpDir.path, 'node.exe'))
+        ..writeAsStringSync('stub');
+      final cliJs = File(
+        p.join(
+          tmpDir.path,
+          'node_modules',
+          '@anthropic-ai',
+          'claude-code',
+          'cli.js',
+        ),
+      )
+        ..createSync(recursive: true)
+        ..writeAsStringSync('// stub');
+
+      final resolved = ClaudeCodeService.resolveSpawnCommand(
+        cmdFile.path,
+        const ['--version'],
+      );
+      expect(resolved.executable, nodeExe.path);
+      expect(resolved.arguments, [cliJs.path, '--version']);
     });
   });
 }

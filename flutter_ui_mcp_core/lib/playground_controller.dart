@@ -531,6 +531,19 @@ class PlaygroundController extends ChangeNotifier {
   int _claudeCompletionTokens = 0;
   int _claudeTotalTokens = 0;
   double? _claudeEstimatedCostUsd;
+  bool _claudeCliMissingPromptPending = false;
+
+  /// True when a `CLAUDE_NOT_FOUND` error occurred and the UI should offer
+  /// the missing-CLI install prompt.
+  bool get claudeCliMissingPromptPending => _claudeCliMissingPromptPending;
+
+  /// Consumes and resets [claudeCliMissingPromptPending], returning `true` if
+  /// the prompt was pending.
+  bool consumeClaudeCliMissingPrompt() {
+    final pending = _claudeCliMissingPromptPending;
+    _claudeCliMissingPromptPending = false;
+    return pending;
+  }
 
   /// True when the active LLM profile uses the local Claude Code CLI engine.
   bool get isClaudeCodeActive => _llmConfig.provider == LlmProvider.claudeCode;
@@ -712,6 +725,11 @@ class PlaygroundController extends ChangeNotifier {
               (_claudeEstimatedCostUsd ?? 0.0) + estimatedCostUsd;
         }
         notifyListeners();
+      case ClaudeErrorEvent(:final code):
+        if (code == 'CLAUDE_NOT_FOUND') {
+          _claudeCliMissingPromptPending = true;
+          notifyListeners();
+        }
       default:
         break;
     }
@@ -907,6 +925,11 @@ class PlaygroundController extends ChangeNotifier {
 
   PendingToolApproval? _pendingToolApproval;
 
+  /// Optional callback invoked when Claude Code sends an `AskUserQuestion`
+  /// `can_use_tool` request. When `null`, a built-in inline question card is
+  /// rendered inside `PendingToolApprovalCard`.
+  AskUserQuestionHandler? onAskUserQuestion;
+
   /// Active tool call paused and waiting for human approval.
   PendingToolApproval? get pendingToolApproval => _pendingToolApproval;
 
@@ -914,6 +937,17 @@ class PlaygroundController extends ChangeNotifier {
   void respondToToolApproval(ToolApprovalDecision decision) {
     if (_pendingToolApproval != null && !_pendingToolApproval!.completer.isCompleted) {
       _pendingToolApproval!.completer.complete(decision);
+    }
+  }
+
+  /// Submits the user's answers (or `null` to dismiss) for a pending
+  /// Claude Code `AskUserQuestion` prompt.
+  void respondToAskUserQuestion(Map<String, String>? answers) {
+    final pending = _pendingToolApproval;
+    final completer = pending?.answersCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(answers);
+      notifyListeners();
     }
   }
 
@@ -1336,7 +1370,14 @@ class PlaygroundController extends ChangeNotifier {
     if (_generating) {
       _cancelRequested = true;
       if (_pendingToolApproval != null) {
-        _pendingToolApproval!.completer.complete(ToolApprovalDecision.deny);
+        final pending = _pendingToolApproval!;
+        if (!pending.completer.isCompleted) {
+          pending.completer.complete(ToolApprovalDecision.deny);
+        }
+        if (pending.answersCompleter != null &&
+            !pending.answersCompleter!.isCompleted) {
+          pending.answersCompleter!.complete(null);
+        }
         _pendingToolApproval = null;
       }
       if (isClaudeCodeActive && _claudeCodeService != null) {
@@ -3854,6 +3895,52 @@ class PlaygroundController extends ChangeNotifier {
             :final riskLevel,
           ):
           unawaited(() async {
+            if (toolName == 'AskUserQuestion' && input['questions'] is List) {
+              final questions = (input['questions'] as List)
+                  .whereType<Map>()
+                  .map((m) => Map<String, dynamic>.from(m))
+                  .toList();
+              if (questions.isNotEmpty) {
+                Map<String, String>? answers;
+                if (onAskUserQuestion != null) {
+                  answers = await onAskUserQuestion!(questions);
+                } else {
+                  final answersCompleter = Completer<Map<String, String>?>();
+                  _pendingToolApproval = PendingToolApproval(
+                    id: requestId,
+                    toolName: toolName,
+                    arguments: input,
+                    riskLevel: riskLevel,
+                    completer: Completer<ToolApprovalDecision>(),
+                    answersCompleter: answersCompleter,
+                  );
+                  notifyListeners();
+                  answers = await answersCompleter.future;
+                  _pendingToolApproval = null;
+                  notifyListeners();
+                }
+
+                if (answers != null && answers.isNotEmpty) {
+                  svc.respondPermission(
+                    requestId,
+                    approved: true,
+                    always: false,
+                    updatedInput: <String, dynamic>{
+                      ...input,
+                      'answers': answers,
+                    },
+                  );
+                } else {
+                  svc.respondPermission(
+                    requestId,
+                    approved: false,
+                    always: false,
+                  );
+                }
+                return;
+              }
+            }
+
             final completer = Completer<ToolApprovalDecision>();
             _pendingToolApproval = PendingToolApproval(
               id: requestId,
@@ -3873,8 +3960,12 @@ class PlaygroundController extends ChangeNotifier {
                   decision == ToolApprovalDecision.acceptEditsInWorkspace,
             );
           }());
-        case ClaudeErrorEvent(:final message):
+        case ClaudeErrorEvent(:final message, :final code):
           _errorMessage = message;
+          if (code == 'CLAUDE_NOT_FOUND') {
+            _claudeCliMissingPromptPending = true;
+            notifyListeners();
+          }
           _log('[ClaudeCode ERROR] $message');
           _messages.add(
             ChatMessage(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import '../services/clipboard_content_service.dart';
 import '../utils/image_optimizer.dart';
 import '../utils/mime_utils.dart';
 import 'chat_bubble.dart';
+import 'claude_code_config_panel.dart';
 import 'mcp_chat_input_bar.dart';
 import 'pending_tool_approval_card.dart';
 
@@ -72,6 +74,7 @@ class _McpChatViewState extends State<McpChatView> {
   final TextEditingController _inputController = TextEditingController();
   final List<MessageAttachment> _attachments = [];
   bool _internalScroll = false;
+  bool _showingClaudeInstallDialog = false;
 
   @override
   void initState() {
@@ -114,6 +117,24 @@ class _McpChatViewState extends State<McpChatView> {
     if (mounted) {
       setState(() {});
       _scrollToBottom();
+      if (!_showingClaudeInstallDialog &&
+          widget.controller.consumeClaudeCliMissingPrompt()) {
+        _showingClaudeInstallDialog = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) {
+            _showingClaudeInstallDialog = false;
+            return;
+          }
+          try {
+            final installed = await showClaudeCliInstallDialog(context);
+            if (installed && mounted) {
+              unawaited(widget.controller.probeClaudeCode());
+            }
+          } finally {
+            _showingClaudeInstallDialog = false;
+          }
+        });
+      }
     }
   }
 
@@ -244,6 +265,8 @@ class _McpChatViewState extends State<McpChatView> {
             return PendingToolApprovalCard(
               approval: pendingApproval!,
               onDecision: widget.controller.respondToToolApproval,
+              onAskUserQuestionSubmitted:
+                  widget.controller.respondToAskUserQuestion,
               showAcceptEditsInWorkspace:
                   widget.controller.allowedProjectRoots.isNotEmpty,
             );

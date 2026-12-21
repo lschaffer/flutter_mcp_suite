@@ -23,6 +23,25 @@ class ClaudeCodeService {
   String? get detectedVersion => null;
   String? get detectedPath => null;
 
+  static ({String executable, List<String> arguments}) resolveSpawnCommand(
+    String cliPath,
+    List<String> args,
+  ) =>
+      (executable: cliPath, arguments: args);
+
+  static String? findNpmCliPath() => null;
+
+  static Future<({bool success, int exitCode, String output})>
+      installClaudeCliViaNpm({
+    String? npmPath,
+    void Function(String line)? onOutput,
+  }) async =>
+      (
+        success: false,
+        exitCode: -1,
+        output: 'Claude Code CLI installation is only supported on desktop platforms.',
+      );
+
   String? findClaudeCliPath({String? customPath}) => null;
 
   Future<String?> probeVersion({String? customPath}) async => null;

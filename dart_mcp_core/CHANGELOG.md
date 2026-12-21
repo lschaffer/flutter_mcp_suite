@@ -1,3 +1,16 @@
+## 1.5.33
+
+- **Claude Code `AskUserQuestion` Safety Guard (`claude_code_service_io.dart`)**:
+  - Guarded `ClaudeCodeService.respondPermission` so `AskUserQuestion` never receives `updatedPermissions` auto-allow rules even if `always: true` is passed, preventing headless CLI sessions from auto-skipping interactive questions.
+
+## 1.5.32
+
+- **Windows Claude Code CLI Path Resolution & Safe `.cmd` Spawning (`claude_code_service_io.dart`, `claude_code_service_stub.dart`)**:
+  - Replaced all `runInShell: useShell` spawns/runs (`probeVersion`, `_probeInitializeHandshake`, `start`, `runCompletionStream`) with `ClaudeCodeService.resolveSpawnCommand(cliPath, args)` and `runInShell: false`: executes `node.exe` + `node_modules/@anthropic-ai/claude-code/cli.js` directly when present, otherwise invokes `ComSpec` (`cmd.exe`) with `/d /c call <cliPath>` so paths and arguments containing spaces no longer split on spaces.
+  - Updated `findClaudeCliPath` to strip surrounding quotes on configured paths and `PATH` entries, resolve `claude.exe`/`claude.cmd`/`claude.bat` (and `bin/` / npm native binary) when given a directory (returning `null` instead of treating a directory as executable or falling through to global `PATH`), and check `%NVM_SYMLINK%` and `%ProgramFiles%\nodejs` on Windows.
+  - Added static `ClaudeCodeService.findNpmCliPath()` and `ClaudeCodeService.installClaudeCliViaNpm(...)` (with matching Web/WASM stubs) to support desktop install confirmation workflows.
+- **Unit Tests**: Expanded `test/claude_code_protocol_test.dart` covering directory/quote-safe resolution, empty directory rejection, direct `node.exe` + `cli.js` dispatch, and spaced Windows `.cmd` path/argument spawning.
+
 ## 1.5.31
 
 - **Deterministic Tool & Schema Prefix for Disk KV Caching (`llm_service.dart`, `agents_engine.dart`)**:

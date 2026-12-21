@@ -51,13 +51,238 @@ class ClaudeCodeService {
     }
   }
 
+  static String _stripSurroundingQuotes(String raw) {
+    var s = raw.trim();
+    while (s.length >= 2 &&
+        ((s.startsWith('"') && s.endsWith('"')) ||
+            (s.startsWith("'") && s.endsWith("'")))) {
+      s = s.substring(1, s.length - 1).trim();
+    }
+    return s;
+  }
+
+  static bool _isWindowsBatchFile(String path) =>
+      Platform.isWindows &&
+      RegExp(r'\.(cmd|bat)$', caseSensitive: false).hasMatch(path);
+
+  static String? _resolveClaudeFromDirectory(String dirPath) {
+    final relCandidates = Platform.isWindows
+        ? <String>[
+            'claude.exe',
+            'claude.cmd',
+            'claude.bat',
+            p.join('bin', 'claude.exe'),
+            p.join('bin', 'claude.cmd'),
+            p.join(
+              'node_modules',
+              '@anthropic-ai',
+              'claude-code',
+              'bin',
+              'claude.exe',
+            ),
+          ]
+        : <String>[
+            'claude',
+            p.join('bin', 'claude'),
+          ];
+    for (final rel in relCandidates) {
+      final candidate = p.join(dirPath, rel);
+      if (File(candidate).existsSync()) {
+        return _preferNativeWindowsBinary(candidate);
+      }
+    }
+    return null;
+  }
+
+  static String? _findNodeExePath({String? preferDir}) {
+    if (!Platform.isWindows) return null;
+    final pf = Platform.environment['ProgramFiles'] ?? '';
+    final pf86 = Platform.environment['ProgramFiles(x86)'] ?? '';
+    final nvmSymlink = Platform.environment['NVM_SYMLINK'] ?? '';
+    final candidates = <String>[
+      if (preferDir != null && preferDir.isNotEmpty)
+        p.join(preferDir, 'node.exe'),
+      if (nvmSymlink.isNotEmpty) p.join(nvmSymlink, 'node.exe'),
+      if (pf.isNotEmpty) p.join(pf, 'nodejs', 'node.exe'),
+      if (pf86.isNotEmpty) p.join(pf86, 'nodejs', 'node.exe'),
+    ];
+    for (final c in candidates) {
+      if (File(c).existsSync()) return c;
+    }
+    final pathEnv =
+        Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
+    for (final dir in pathEnv.split(';')) {
+      final cleanDir = _stripSurroundingQuotes(dir);
+      if (cleanDir.isEmpty) continue;
+      final candidate = p.join(cleanDir, 'node.exe');
+      if (File(candidate).existsSync()) return candidate;
+    }
+    return null;
+  }
+
+  /// Resolves a safe `(executable, arguments)` pair for launching [cliPath]
+  /// with `runInShell: false`.
+  ///
+  /// On Windows, `.cmd` / `.bat` wrappers whose paths or arguments contain
+  /// spaces break when spawned with `runInShell: true`. When the npm package
+  /// entrypoint (`node_modules/@anthropic-ai/claude-code/cli.js`) and
+  /// `node.exe` are available, this runs `node.exe` directly with no shell.
+  /// Otherwise it invokes `ComSpec` (`cmd.exe`) with `/d /c call <cliPath>`.
+  static ({String executable, List<String> arguments}) resolveSpawnCommand(
+    String cliPath,
+    List<String> args,
+  ) {
+    if (!_isWindowsBatchFile(cliPath)) {
+      return (executable: cliPath, arguments: args);
+    }
+
+    final dir = p.dirname(cliPath);
+    final cliJs = p.join(
+      dir,
+      'node_modules',
+      '@anthropic-ai',
+      'claude-code',
+      'cli.js',
+    );
+    if (File(cliJs).existsSync()) {
+      final nodeExe = _findNodeExePath(preferDir: dir);
+      if (nodeExe != null) {
+        return (executable: nodeExe, arguments: [cliJs, ...args]);
+      }
+    }
+
+    final comSpec =
+        Platform.environment['ComSpec'] ??
+        Platform.environment['COMSPEC'] ??
+        'cmd.exe';
+    return (
+      executable: comSpec,
+      arguments: ['/d', '/c', 'call', cliPath, ...args],
+    );
+  }
+
+  /// Locates the local `npm` CLI executable via `PATH` and well-known
+  /// Node.js / NVM installation locations.
+  static String? findNpmCliPath() {
+    final pathEnv =
+        Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
+    final sep = Platform.isWindows ? ';' : ':';
+    final exts =
+        Platform.isWindows ? const ['.cmd', '.exe', '.bat'] : const [''];
+
+    for (final dir in pathEnv.split(sep)) {
+      final cleanDir = _stripSurroundingQuotes(dir);
+      if (cleanDir.isEmpty) continue;
+      for (final ext in exts) {
+        final candidate = p.join(cleanDir, 'npm$ext');
+        if (File(candidate).existsSync()) return candidate;
+      }
+    }
+
+    if (Platform.isWindows) {
+      final nvmSymlink = Platform.environment['NVM_SYMLINK'] ?? '';
+      final pf = Platform.environment['ProgramFiles'] ?? '';
+      final pf86 = Platform.environment['ProgramFiles(x86)'] ?? '';
+      final appData = Platform.environment['APPDATA'] ?? '';
+      final fallbackDirs = <String>[
+        if (nvmSymlink.isNotEmpty) nvmSymlink,
+        if (pf.isNotEmpty) p.join(pf, 'nodejs'),
+        if (pf86.isNotEmpty) p.join(pf86, 'nodejs'),
+        if (appData.isNotEmpty) p.join(appData, 'npm'),
+      ];
+      for (final dir in fallbackDirs) {
+        for (final ext in exts) {
+          final candidate = p.join(dir, 'npm$ext');
+          if (File(candidate).existsSync()) return candidate;
+        }
+      }
+    } else {
+      for (final candidate in const [
+        '/usr/local/bin/npm',
+        '/opt/homebrew/bin/npm',
+        '/usr/bin/npm',
+      ]) {
+        if (File(candidate).existsSync()) return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Installs `@anthropic-ai/claude-code` globally via `npm`, streaming stdout
+  /// and stderr lines to [onOutput].
+  static Future<({bool success, int exitCode, String output})>
+      installClaudeCliViaNpm({
+    String? npmPath,
+    void Function(String line)? onOutput,
+  }) async {
+    final npm = (npmPath != null && npmPath.trim().isNotEmpty)
+        ? _stripSurroundingQuotes(npmPath)
+        : findNpmCliPath();
+    if (npm == null || !File(npm).existsSync()) {
+      return (
+        success: false,
+        exitCode: -1,
+        output: 'npm was not found on PATH.',
+      );
+    }
+
+    final buffer = StringBuffer();
+    void appendLine(String line) {
+      if (buffer.isNotEmpty) buffer.writeln();
+      buffer.write(line);
+      onOutput?.call(line);
+    }
+
+    try {
+      final cmd = resolveSpawnCommand(
+        npm,
+        const ['install', '-g', '@anthropic-ai/claude-code'],
+      );
+      final proc = await Process.start(
+        cmd.executable,
+        cmd.arguments,
+        runInShell: false,
+      );
+      final outFuture = proc.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .forEach(appendLine);
+      final errFuture = proc.stderr
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .forEach(appendLine);
+      final code = await proc.exitCode;
+      await Future.wait([outFuture, errFuture]);
+      return (
+        success: code == 0,
+        exitCode: code,
+        output: buffer.toString(),
+      );
+    } catch (e) {
+      appendLine('Failed to run npm: $e');
+      return (
+        success: false,
+        exitCode: -1,
+        output: buffer.toString(),
+      );
+    }
+  }
+
   /// Locates the local `claude` CLI binary via [customPath], well-known
   /// installation locations, and `PATH`.
   String? findClaudeCliPath({String? customPath}) {
-    final explicit = (customPath ?? _config.cliPath).trim();
-    if (explicit.isNotEmpty && File(explicit).existsSync()) {
-      _detectedPath = explicit;
-      return explicit;
+    final explicit = _stripSurroundingQuotes(customPath ?? _config.cliPath);
+    if (explicit.isNotEmpty) {
+      if (File(explicit).existsSync()) {
+        final resolved = _preferNativeWindowsBinary(explicit);
+        _detectedPath = resolved;
+        return resolved;
+      }
+      if (Directory(explicit).existsSync()) {
+        final resolved = _resolveClaudeFromDirectory(explicit);
+        _detectedPath = resolved;
+        return resolved;
+      }
     }
 
     final home = Platform.environment['USERPROFILE'] ??
@@ -67,6 +292,8 @@ class ClaudeCodeService {
         (home.isNotEmpty ? p.join(home, 'AppData', 'Roaming') : '');
     final localAppData = Platform.environment['LOCALAPPDATA'] ??
         (home.isNotEmpty ? p.join(home, 'AppData', 'Local') : '');
+    final nvmSymlink = Platform.environment['NVM_SYMLINK'] ?? '';
+    final programFiles = Platform.environment['ProgramFiles'] ?? '';
 
     final candidates = Platform.isWindows
         ? <String>[
@@ -83,6 +310,12 @@ class ClaudeCodeService {
               ),
             if (appData.isNotEmpty) p.join(appData, 'npm', 'claude.cmd'),
             if (appData.isNotEmpty) p.join(appData, 'npm', 'claude.exe'),
+            if (nvmSymlink.isNotEmpty) p.join(nvmSymlink, 'claude.exe'),
+            if (nvmSymlink.isNotEmpty) p.join(nvmSymlink, 'claude.cmd'),
+            if (programFiles.isNotEmpty)
+              p.join(programFiles, 'nodejs', 'claude.exe'),
+            if (programFiles.isNotEmpty)
+              p.join(programFiles, 'nodejs', 'claude.cmd'),
             if (localAppData.isNotEmpty)
               p.join(localAppData, 'Programs', 'claude', 'claude.exe'),
             if (home.isNotEmpty) p.join(home, '.claude', 'local', 'claude.exe'),
@@ -107,7 +340,7 @@ class ClaudeCodeService {
     final sep = Platform.isWindows ? ';' : ':';
     final exts = Platform.isWindows ? const ['.exe', '.cmd', '.bat'] : const [''];
     for (final dir in pathEnv.split(sep)) {
-      final cleanDir = dir.trim().replaceAll('"', '');
+      final cleanDir = _stripSurroundingQuotes(dir);
       if (cleanDir.isEmpty) continue;
       for (final ext in exts) {
         final candidate = p.join(cleanDir, 'claude$ext');
@@ -191,12 +424,11 @@ class ClaudeCodeService {
       return null;
     }
     try {
-      final useShell = Platform.isWindows &&
-          RegExp(r'\.(cmd|bat)$', caseSensitive: false).hasMatch(bin);
+      final cmd = resolveSpawnCommand(bin, const ['--version']);
       final result = await Process.run(
-        bin,
-        const ['--version'],
-        runInShell: useShell,
+        cmd.executable,
+        cmd.arguments,
+        runInShell: false,
       ).timeout(const Duration(seconds: 5));
       if (result.exitCode == 0) {
         final firstLine =
@@ -244,8 +476,6 @@ class ClaudeCodeService {
   ) async {
     Process? probeProc;
     try {
-      final useShell = Platform.isWindows &&
-          RegExp(r'\.(cmd|bat)$', caseSensitive: false).hasMatch(bin);
       final env = Map<String, String>.from(Platform.environment);
       if (Platform.isWindows &&
           (env['CLAUDE_CODE_GIT_BASH_PATH'] ?? '').trim().isEmpty) {
@@ -256,7 +486,7 @@ class ClaudeCodeService {
           ? workspaceDir
           : Directory.current.path;
 
-      probeProc = await Process.start(
+      final cmd = resolveSpawnCommand(
         bin,
         const [
           '-p',
@@ -268,9 +498,13 @@ class ClaudeCodeService {
           '--safe-mode',
           '--no-session-persistence',
         ],
+      );
+      probeProc = await Process.start(
+        cmd.executable,
+        cmd.arguments,
         workingDirectory: cwd,
         environment: env,
-        runInShell: useShell,
+        runInShell: false,
       );
 
       final done = Completer<void>();
@@ -489,20 +723,19 @@ class ClaudeCodeService {
       if (bash != null) env['CLAUDE_CODE_GIT_BASH_PATH'] = bash;
     }
 
-    final useShell = Platform.isWindows &&
-        RegExp(r'\.(cmd|bat)$', caseSensitive: false).hasMatch(cliPath);
     final cwd = Directory(_workspaceDir).existsSync()
         ? _workspaceDir
         : Directory.current.path;
-    _log('[ClaudeCode] Launching: $cliPath ${args.join(' ')}');
+    final cmd = resolveSpawnCommand(cliPath, args);
+    _log('[ClaudeCode] Launching: ${cmd.executable} ${cmd.arguments.join(' ')}');
 
     try {
       final proc = await Process.start(
-        cliPath,
-        args,
+        cmd.executable,
+        cmd.arguments,
         workingDirectory: cwd,
         environment: env,
-        runInShell: useShell,
+        runInShell: false,
       );
       _process = proc;
       _isRunning = true;
@@ -637,7 +870,9 @@ class ClaudeCodeService {
     Map<String, dynamic>? updatedInput,
   }) {
     final pending = state.pendingControlRequests.remove(requestId);
-    final updatedPerms = (always && pending != null)
+    final allowAlways =
+        always && pending != null && pending.toolName != 'AskUserQuestion';
+    final updatedPerms = allowAlways
         ? ((pending.permissionSuggestions != null &&
                 pending.permissionSuggestions!.isNotEmpty)
             ? pending.permissionSuggestions
@@ -809,8 +1044,6 @@ class ClaudeCodeService {
         return;
       }
 
-      final useShell = Platform.isWindows &&
-          RegExp(r'\.(cmd|bat)$', caseSensitive: false).hasMatch(cliPath);
       final args = <String>[
         '-p',
         '--input-format',
@@ -821,7 +1054,7 @@ class ClaudeCodeService {
         '--verbose',
         '--safe-mode',
         '--tools',
-        useShell ? '""' : '',
+        '',
         '--strict-mcp-config',
         '--no-session-persistence',
         '--permission-prompts',
@@ -884,13 +1117,16 @@ class ClaudeCodeService {
 
       final stderrBuffer = StringBuffer();
       try {
-        onLog?.call('[ClaudeCode completion] Launching: $cliPath ${args.join(' ')}');
+        final cmd = resolveSpawnCommand(cliPath, args);
+        onLog?.call(
+          '[ClaudeCode completion] Launching: ${cmd.executable} ${cmd.arguments.join(' ')}',
+        );
         final started = await Process.start(
-          cliPath,
-          args,
+          cmd.executable,
+          cmd.arguments,
           workingDirectory: Directory.systemTemp.path,
           environment: env,
-          runInShell: useShell,
+          runInShell: false,
         );
         if (cancelled) {
           try {

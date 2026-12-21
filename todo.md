@@ -782,3 +782,69 @@ On hybrid recurrent/DeltaNet models (such as **`Qwen4-35B-A3B`** on **Hypura v0.
 - [x] **4. Unit Tests (`dart_mcp_core/test/` & `flutter_ui_mcp_core/test/`):**
   - Verify two calls with the same MCP tools registered in different insertion orders produce **byte-identical** serialized OpenAI `tools` JSON payloads.
   - Verify dynamic date/context metadata is placed in the user turn rather than mutating the leading `system` message.
+
+---
+
+## 32. `dart_mcp_core` & `flutter_ui_mcp_core` — Windows Claude Code CLI Path Resolution, `.cmd` Space-Quoting, and Missing-CLI Install Prompt
+
+**Files:**
+- `dart_mcp_core/lib/src/claude_code/claude_code_service_io.dart` (`findClaudeCliPath`, `probeVersion`, `_probeInitializeHandshake`, `start`, `runCompletionStream`)
+- `flutter_ui_mcp_core/lib/src/widgets/claude_code_config_panel.dart` (or `llm_config_form.dart` where Claude CLI detection/status is rendered)
+
+### Root Cause Observed (Reported on Windows with Node.js / NVM symlink under `C:\Program Files\nodejs\claude.cmd`)
+1. **Windows `.cmd` / `.bat` paths containing spaces fail when launched with `runInShell: true`:**
+   - `claude_code_service_io.dart` calls `Process.run(bin, ..., runInShell: useShell)` (`probeVersion` L185) and `Process.start(cliPath, args, ..., runInShell: useShell)` (`_probeInitializeHandshake` L257, `start` L456, `runCompletionStream` L783) whenever `cliPath` ends in `.cmd` or `.bat`.
+   - For npm-installed `@anthropic-ai/claude-code`, the package ships `cli.js` + `claude.cmd` (no `claude.exe` inside `node_modules/@anthropic-ai/claude-code/bin/`), so `_preferNativeWindowsBinary` returns `C:\Program Files\nodejs\claude.cmd`.
+   - Passing a path containing spaces to `cmd.exe /c` via `runInShell: true` causes Windows `cmd.exe` to split on the space and fail with: `Der Befehl "C:\Program" ist entweder falsch geschrieben oder konnte nicht gefunden werden.` (exit code 1).
+2. **Entering a directory as `claudeCliPath` fails instead of resolving `claude.exe` / `claude.cmd` inside it:**
+   - `findClaudeCliPath()` only checks `File(explicit).existsSync()`, does not strip surrounding quotes from `explicit` or `PATH` entries, and does not check `Directory(explicit).existsSync()` (e.g. `C:\Program Files\nodejs` or `C:\Users\<user>\AppData\Roaming\nvm\v26.12.1`).
+   - Standard Windows candidate search should also check `%NVM_SYMLINK%` and `%ProgramFiles%\nodejs` (`claude.exe` / `claude.cmd`).
+3. **Missing CLI UX (`CLAUDE_NOT_FOUND`):**
+   - Add a `findNpmCliPath()` helper so desktop UI (`ClaudeCodeConfigPanel` / error banner) can detect if `npm` is installed and offer a confirmation dialog to run `npm install -g @anthropic-ai/claude-code` (or show clear native installer / Node.js install instructions when `npm` is absent).
+
+### Required Changes
+- [x] **1. Safe Windows `.cmd` / `.bat` invocation in `claude_code_service_io.dart`:**
+  - Replace all `runInShell: useShell` spawns/runs (`probeVersion`, `_probeInitializeHandshake`, `start`, `runCompletionStream`) with a shared helper that invokes `Platform.environment['ComSpec'] ?? 'cmd.exe'` with `runInShell: false` and explicit `/d`, `/s`, `/c` quoting (or directly executes `node.exe` + `<dir>/node_modules/@anthropic-ai/claude-code/cli.js` when present so no `cmd.exe` shell is needed at all!).
+  - Ensure arguments containing spaces (e.g. `--add-dir`, `--mcp-config`, `--system-prompt-file`) are properly quoted.
+- [x] **2. Directory & quote-safe `findClaudeCliPath()` in `claude_code_service_io.dart`:**
+  - Strip surrounding `"` / `'` from configured `cliPath` and `PATH` entries.
+  - If configured `cliPath` is a directory (`Directory(cleaned).existsSync()`), probe inside it for `claude.exe`, `claude.cmd`, `claude.bat`, `bin/claude.exe`, `bin/claude.cmd`, `node_modules/@anthropic-ai/claude-code/bin/claude.exe` (and `claude`, `bin/claude` on POSIX); never treat a directory as an executable.
+  - Add `%NVM_SYMLINK%` and `%ProgramFiles%\nodejs` to Windows fallback candidates.
+- [x] **3. `findNpmCliPath()` + Install Confirmation Popup in `flutter_ui_mcp_core`:**
+  - Expose `ClaudeCodeService.findNpmCliPath()` (checking `PATH`, `%NVM_SYMLINK%`, `%ProgramFiles%\nodejs`, `%APPDATA%\npm`).
+  - When `CLAUDE_NOT_FOUND` occurs or user clicks `Install Claude CLI` in `ClaudeCodeConfigPanel`, show a warning confirmation dialog offering to run `npm install -g @anthropic-ai/claude-code` if `npm` is found, or clear manual install instructions (`irm https://claude.ai/install.ps1 | iex` / Node.js + npm) if `npm` is missing.
+- [x] **4. Unit Tests (`dart_mcp_core/test/`):**
+  - Test resolving a directory containing `claude.cmd` / `claude.exe` and rejecting a directory with no `claude` binary.
+  - Test spawning a `.cmd` script inside a temporary directory whose path contains spaces on Windows (e.g. `tealkit space test/claude.cmd`).
+
+---
+
+## 33. `dart_mcp_core`, `flutter_ui_mcp_core` & `flutter_ui_mcp` — Interactive Claude Code `AskUserQuestion` Support
+
+*(Versions: `dart_mcp_core 1.5.33`, `flutter_ui_mcp_core 1.5.39`, `flutter_ui_mcp 1.5.39`, `flutter_ui_mcp_embedded 1.5.42`, `flutter_a2ui_mcp 1.2.23`)*
+
+**Files:**
+- `dart_mcp_core/lib/src/claude_code/claude_code_service_io.dart`
+- `flutter_ui_mcp_core/lib/src/services/tool_permission_service.dart`
+- `flutter_ui_mcp_core/lib/playground_controller.dart`
+- `flutter_ui_mcp_core/lib/src/widgets/pending_tool_approval_card.dart`
+- `flutter_ui_mcp_core/lib/src/widgets/mcp_chat_view.dart`
+- `flutter_ui_mcp/lib/flutter_ui_mcp_widget.dart`
+- `flutter_ui_mcp_core/test/claude_code_ui_test.dart`
+
+### Root Cause Observed
+In headless `stream-json` mode (`-p --permission-prompt-tool stdio`), Claude Code CLI sends `AskUserQuestion` as a `can_use_tool` control request and expects user answers in `control_response.response.updatedInput.answers` (`{ "<question text>": "<selected answer>" }`). Returning plain approval without `updatedInput.answers` (or auto-allowing `AskUserQuestion` via `updatedPermissions` / `--permission-mode auto`) caused Claude Code CLI to immediately return `"The user did not answer the questions."`.
+
+### Completed Changes
+- [x] **1. `dart_mcp_core` (`claude_code_service_io.dart`):**
+  - Guarded `ClaudeCodeService.respondPermission` so `AskUserQuestion` never receives `updatedPermissions` auto-allow rules even if `always: true` is passed.
+- [x] **2. `flutter_ui_mcp_core` (`tool_permission_service.dart`, `playground_controller.dart`, `pending_tool_approval_card.dart`, `mcp_chat_view.dart`):**
+  - Added `AskUserQuestionHandler` typedef, `PendingToolApproval.answersCompleter`, and `isAskUserQuestion` getter.
+  - Added `PlaygroundController.onAskUserQuestion` callback and `respondToAskUserQuestion(Map<String, String>? answers)` (safely completing/clearing `answersCompleter` in `cancelGeneration()`).
+  - Intercepted `ClaudePermissionRequestEvent` for `AskUserQuestion` in `_sendMessageViaClaudeCode`, invoking `onAskUserQuestion` or falling back to a built-in inline `_AskUserQuestionCard` inside `PendingToolApprovalCard` (single-select, multi-select, custom answer override, and dismiss), and replying with `updatedInput: {...input, 'answers': answers}` (`always: false`).
+  - Wired `onAskUserQuestionSubmitted: widget.controller.respondToAskUserQuestion` in `McpChatView`.
+- [x] **3. `flutter_ui_mcp` (`flutter_ui_mcp_widget.dart`):**
+  - Wired `onAskUserQuestionSubmitted: _controller.respondToAskUserQuestion` to `PendingToolApprovalCard`.
+- [x] **4. Unit & Widget Tests (`flutter_ui_mcp_core/test/claude_code_ui_test.dart`):**
+  - Added controller test verifying `onAskUserQuestion` returns `updatedInput.answers` with `always: false`.
+  - Added widget test verifying inline `_AskUserQuestionCard` option selection, custom answer override, and dismiss (fixed `Material` background layering for `ListTile`/`CheckboxListTile` ink splashes).

@@ -26,6 +26,11 @@ class ClaudeCodeConfigPanel extends StatefulWidget {
   final ValueChanged<bool>? onShareTealKitMcpChanged;
   final PlaygroundController? controller;
   final List<ClaudeModelOption>? overrideModels;
+  final String? Function()? findNpmCliPathOverride;
+  final Future<({bool success, int exitCode, String output})> Function({
+    String? npmPath,
+    void Function(String line)? onOutput,
+  })? installRunnerOverride;
 
   const ClaudeCodeConfigPanel({
     super.key,
@@ -39,6 +44,8 @@ class ClaudeCodeConfigPanel extends StatefulWidget {
     this.onShareTealKitMcpChanged,
     this.controller,
     this.overrideModels,
+    this.findNpmCliPathOverride,
+    this.installRunnerOverride,
   });
 
   @override
@@ -345,14 +352,41 @@ class _ClaudeCodeConfigPanelState extends State<ClaudeCodeConfigPanel> {
                         color: Colors.orange.withValues(alpha: 0.4),
                       ),
                     ),
-                    child: Text(
-                      'Local `claude` CLI was not found on PATH.\n'
-                      'Install: npm install -g @anthropic-ai/claude-code\n'
-                      'Authenticate: claude auth login',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontFamily: 'monospace',
-                        fontSize: 11,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Local `claude` CLI was not found on PATH.\n'
+                          'Install: npm install -g @anthropic-ai/claude-code\n'
+                          'Authenticate: claude auth login',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          icon: const Icon(Icons.download_rounded, size: 16),
+                          label: const Text('Install Claude CLI'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF0D9488),
+                            foregroundColor: Colors.white,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () async {
+                            final installed = await showClaudeCliInstallDialog(
+                              context,
+                              findNpmCliPathOverride:
+                                  widget.findNpmCliPathOverride,
+                              installRunnerOverride:
+                                  widget.installRunnerOverride,
+                            );
+                            if (installed && mounted) {
+                              await _probeCli();
+                            }
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -819,6 +853,329 @@ class _StatusPill extends StatelessWidget {
           color: color,
         ),
       ),
+    );
+  }
+}
+
+/// Shows a warning dialog when the local `claude` CLI is missing.
+///
+/// If `npm` is detected (or provided via [findNpmCliPathOverride]), prompts
+/// for confirmation to run `npm install -g @anthropic-ai/claude-code` with live
+/// output streamed into the dialog. Returns `true` if installation succeeded.
+///
+/// If `npm` is not available, shows copyable manual installation instructions
+/// (native installer script and Node.js/npm setup).
+Future<bool> showClaudeCliInstallDialog(
+  BuildContext context, {
+  String? Function()? findNpmCliPathOverride,
+  Future<({bool success, int exitCode, String output})> Function({
+    String? npmPath,
+    void Function(String line)? onOutput,
+  })? installRunnerOverride,
+}) async {
+  final npmPath = (findNpmCliPathOverride ?? ClaudeCodeService.findNpmCliPath)();
+  final result = await showDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => _ClaudeCliInstallDialog(
+      npmPath: npmPath,
+      installRunner:
+          installRunnerOverride ?? ClaudeCodeService.installClaudeCliViaNpm,
+    ),
+  );
+  return result == true;
+}
+
+class _ClaudeCliInstallDialog extends StatefulWidget {
+  final String? npmPath;
+  final Future<({bool success, int exitCode, String output})> Function({
+    String? npmPath,
+    void Function(String line)? onOutput,
+  }) installRunner;
+
+  const _ClaudeCliInstallDialog({
+    required this.npmPath,
+    required this.installRunner,
+  });
+
+  @override
+  State<_ClaudeCliInstallDialog> createState() =>
+      _ClaudeCliInstallDialogState();
+}
+
+class _ClaudeCliInstallDialogState extends State<_ClaudeCliInstallDialog> {
+  static const String _npmInstallCmd =
+      'npm install -g @anthropic-ai/claude-code';
+  static const String _winInstallCmd = 'irm https://claude.ai/install.ps1 | iex';
+  static const String _posixInstallCmd =
+      'curl -fsSL https://claude.ai/install.sh | bash';
+
+  bool _installing = false;
+  bool? _installSucceeded;
+  int? _exitCode;
+  final List<String> _lines = [];
+  final ScrollController _scrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runInstall() async {
+    if (_installing || widget.npmPath == null) return;
+    setState(() {
+      _installing = true;
+      _installSucceeded = null;
+      _exitCode = null;
+      _lines.clear();
+    });
+
+    final res = await widget.installRunner(
+      npmPath: widget.npmPath,
+      onOutput: (line) {
+        if (!mounted) return;
+        setState(() {
+          _lines.add(line);
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_scrollCtrl.hasClients) {
+            _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+          }
+        });
+      },
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _installing = false;
+      _installSucceeded = res.success;
+      _exitCode = res.exitCode;
+      if (_lines.isEmpty && res.output.trim().isNotEmpty) {
+        _lines.addAll(res.output.split(RegExp(r'\r?\n')));
+      }
+    });
+  }
+
+  Widget _copyRow(String text) {
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: SelectableText(
+              text,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.copy_rounded, size: 15),
+            tooltip: 'Copy command',
+            visualDensity: VisualDensity.compact,
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: text));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Copied to clipboard')),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final npmPath = widget.npmPath;
+
+    if (npmPath == null) {
+      return AlertDialog(
+        icon: const Icon(
+          Icons.warning_amber_rounded,
+          color: Colors.orange,
+          size: 30,
+        ),
+        title: const Text('Claude Code CLI Not Found'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Neither the `claude` CLI nor `npm` was found on PATH. '
+                  'Install Claude Code using one of the options below, then run `claude auth login`.',
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Option 1: Native Installer (Windows PowerShell)',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                _copyRow(_winInstallCmd),
+                const SizedBox(height: 10),
+                Text(
+                  'Option 2: Native Installer (macOS / Linux)',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                _copyRow(_posixInstallCmd),
+                const SizedBox(height: 10),
+                Text(
+                  'Option 3: Install Node.js (https://nodejs.org/), then run:',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                _copyRow(_npmInstallCmd),
+                const SizedBox(height: 10),
+                Text(
+                  'After installation, sign in with:',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                _copyRow('claude auth login'),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Close'),
+          ),
+        ],
+      );
+    }
+
+    return AlertDialog(
+      icon: Icon(
+        _installSucceeded == true
+            ? Icons.check_circle_outline_rounded
+            : Icons.warning_amber_rounded,
+        color: _installSucceeded == true ? Colors.green : Colors.orange,
+        size: 30,
+      ),
+      title: const Text('Claude Code CLI Not Found'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!_installing && _installSucceeded == null) ...[
+              Text(
+                'The local `claude` CLI was not found, but `npm` is available. '
+                'Would you like to install it globally now?',
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Detected npm: $npmPath',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontFamily: 'monospace',
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              _copyRow(_npmInstallCmd),
+              const SizedBox(height: 8),
+              Text(
+                'After installation completes, run `claude auth login` in a terminal to authenticate.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ] else ...[
+              Row(
+                children: [
+                  if (_installing) ...[
+                    const SteppedThinkingSpinner(size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Running $_npmInstallCmd...',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ] else if (_installSucceeded == true) ...[
+                    const Icon(Icons.check_circle, color: Colors.green, size: 18),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Installed successfully. Run `claude auth login` if not signed in yet.',
+                      ),
+                    ),
+                  ] else ...[
+                    const Icon(Icons.error_outline, color: Colors.redAccent, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Installation failed (exit code ${_exitCode ?? -1}).',
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                height: 160,
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(
+                    alpha: 0.55,
+                  ),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: SingleChildScrollView(
+                  controller: _scrollCtrl,
+                  child: SelectableText(
+                    _lines.isEmpty ? 'Waiting for output...' : _lines.join('\n'),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        if (!_installing && _installSucceeded == null) ...[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.download_rounded, size: 16),
+            label: const Text('Install with npm'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0D9488),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: _runInstall,
+          ),
+        ] else if (!_installing) ...[
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(_installSucceeded == true),
+            child: const Text('Close'),
+          ),
+        ],
+      ],
     );
   }
 }

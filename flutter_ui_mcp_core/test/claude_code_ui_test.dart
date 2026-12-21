@@ -44,7 +44,8 @@ class _FakeClaudeCodeService extends ClaudeCodeService {
       StreamController<ClaudeCodeEvent>.broadcast();
   bool _running = false;
   final List<String> sentPrompts = [];
-  final List<({String id, bool approved, bool always})> permissionReplies = [];
+  final List<({String id, bool approved, bool always, Map<String, dynamic>? updatedInput})>
+      permissionReplies = [];
 
   @override
   Stream<ClaudeCodeEvent> get events => _ctrl.stream;
@@ -131,7 +132,12 @@ class _FakeClaudeCodeService extends ClaudeCodeService {
     bool always = false,
     Map<String, dynamic>? updatedInput,
   }) {
-    permissionReplies.add((id: requestId, approved: approved, always: always));
+    permissionReplies.add((
+      id: requestId,
+      approved: approved,
+      always: always,
+      updatedInput: updatedInput,
+    ));
   }
 
   @override
@@ -428,7 +434,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
 
         expect(fakeSvc.permissionReplies, [
-          (id: 'req_99', approved: true, always: false),
+          (id: 'req_99', approved: true, always: false, updatedInput: null),
         ]);
 
         fakeSvc.emit(const ClaudeChunkEvent('done.'));
@@ -454,5 +460,326 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'ClaudeCodeConfigPanel offers npm install confirmation dialog when CLI is missing and re-probes on success',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final missingSvc = _FakeMissingClaudeCodeService();
+        final ctrl = PlaygroundController(
+          storageDelegate: _InMemoryStorageDelegate(),
+          initialLlmConfig: const LlmConfig(
+            provider: LlmProvider.claudeCode,
+            model: 'default',
+            apiKey: '',
+          ),
+          claudeCodeService: missingSvc,
+        );
+        addTearDown(() async {
+          ctrl.dispose();
+          await missingSvc.dispose();
+        });
+
+        final modelCtrl = TextEditingController();
+        final effortCtrl = TextEditingController();
+        final cliPathCtrl = TextEditingController();
+        final dirsCtrl = TextEditingController();
+        var installCalled = false;
+        String? capturedNpmPath;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ClaudeCodeConfigPanel(
+                  modelCtrl: modelCtrl,
+                  reasoningEffortCtrl: effortCtrl,
+                  claudeCliPathCtrl: cliPathCtrl,
+                  claudeAdditionalDirsCtrl: dirsCtrl,
+                  controller: ctrl,
+                  findNpmCliPathOverride: () => r'C:\Program Files\nodejs\npm.cmd',
+                  installRunnerOverride: ({npmPath, onOutput}) async {
+                    installCalled = true;
+                    capturedNpmPath = npmPath;
+                    onOutput?.call('added 1 package in 1s');
+                    return (
+                      success: true,
+                      exitCode: 0,
+                      output: 'added 1 package in 1s',
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('CLI not found'), findsOneWidget);
+        expect(find.text('Install Claude CLI'), findsOneWidget);
+        final probesBeforeInstall = missingSvc.probeCount;
+
+        await tester.tap(find.text('Install Claude CLI'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Claude Code CLI Not Found'), findsOneWidget);
+        expect(
+          find.text('npm install -g @anthropic-ai/claude-code'),
+          findsOneWidget,
+        );
+        expect(find.text('Install with npm'), findsOneWidget);
+
+        await tester.tap(find.text('Install with npm'));
+        await tester.pumpAndSettle();
+
+        expect(installCalled, isTrue);
+        expect(capturedNpmPath, r'C:\Program Files\nodejs\npm.cmd');
+        expect(find.text('added 1 package in 1s'), findsOneWidget);
+
+        await tester.tap(find.text('Close'));
+        await tester.pumpAndSettle();
+
+        expect(missingSvc.probeCount, greaterThan(probesBeforeInstall));
+      },
+    );
+
+    testWidgets(
+      'showClaudeCliInstallDialog shows manual install instructions when npm is missing',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () => showClaudeCliInstallDialog(
+                    context,
+                    findNpmCliPathOverride: () => null,
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Claude Code CLI Not Found'), findsOneWidget);
+        expect(find.text('irm https://claude.ai/install.ps1 | iex'), findsOneWidget);
+        expect(find.textContaining('Node.js'), findsOneWidget);
+        expect(find.text('Install with npm'), findsNothing);
+
+        await tester.tap(find.text('Close'));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    test(
+      'PlaygroundController routes Claude Code AskUserQuestion to onAskUserQuestion callback and returns updatedInput.answers',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final fakeSvc = _FakeClaudeCodeService();
+        final ctrl = PlaygroundController(
+          storageDelegate: _InMemoryStorageDelegate(),
+          initialLlmConfig: const LlmConfig(
+            provider: LlmProvider.claudeCode,
+            model: 'opus',
+            apiKey: '',
+          ),
+          claudeCodeService: fakeSvc,
+        );
+        addTearDown(() async {
+          ctrl.dispose();
+          await fakeSvc.dispose();
+        });
+
+        const questionText =
+            'Task 5.3 says the grep for metal/macos/apple must find nothing. How far should 5.3 go?';
+        const input = <String, dynamic>{
+          'questions': [
+            {
+              'question': questionText,
+              'header': 'macOS scope',
+              'multiSelect': false,
+              'options': [
+                {
+                  'label': 'Keep macOS target (Recommended)',
+                  'description': 'Keep cfg-gated macOS/Apple Silicon code.',
+                },
+                {
+                  'label': 'Full removal',
+                  'description': 'Delete Apple Silicon table and macOS branches.',
+                },
+              ],
+            },
+          ],
+        };
+
+        List<Map<String, dynamic>>? receivedQuestions;
+        ctrl.onAskUserQuestion = (questions) async {
+          receivedQuestions = questions;
+          return const {questionText: 'Keep macOS target (Recommended)'};
+        };
+
+        final sendFuture = ctrl.sendMessage('Continue task 5.3');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        fakeSvc.emit(
+          const ClaudePermissionRequestEvent(
+            requestId: 'req_ask_1',
+            toolName: 'AskUserQuestion',
+            input: input,
+            riskLevel: ToolRiskLevel.read,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(receivedQuestions, isNotNull);
+        expect(receivedQuestions!.single['header'], 'macOS scope');
+        expect(fakeSvc.permissionReplies.length, 1);
+        final reply = fakeSvc.permissionReplies.single;
+        expect(reply.id, 'req_ask_1');
+        expect(reply.approved, isTrue);
+        expect(reply.always, isFalse);
+        expect(reply.updatedInput?['answers'], {
+          questionText: 'Keep macOS target (Recommended)',
+        });
+
+        fakeSvc.emit(const ClaudeDoneEvent(sessionId: 'fake-sess-1'));
+        await sendFuture;
+      },
+    );
+
+    testWidgets(
+      'PendingToolApprovalCard renders inline AskUserQuestion card and supports option selection, custom answer, and dismiss',
+      (tester) async {
+        const questionText =
+            'Task 5.3 says the grep for metal/macos/apple must find nothing. How far should 5.3 go?';
+        const input = <String, dynamic>{
+          'questions': [
+            {
+              'question': questionText,
+              'header': 'macOS scope',
+              'multiSelect': false,
+              'options': [
+                {
+                  'label': 'Keep macOS target (Recommended)',
+                  'description': 'Keep cfg-gated macOS/Apple Silicon code.',
+                },
+                {
+                  'label': 'Full removal',
+                  'description': 'Delete Apple Silicon table and macOS branches.',
+                },
+              ],
+            },
+          ],
+        };
+
+        // 1. Option selection + submit
+        final completer1 = Completer<Map<String, String>?>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: PendingToolApprovalCard(
+                  key: const ValueKey('ask_card_1'),
+                  approval: PendingToolApproval(
+                    id: 'ask_ui_1',
+                    toolName: 'AskUserQuestion',
+                    arguments: input,
+                    riskLevel: ToolRiskLevel.read,
+                    completer: Completer<ToolApprovalDecision>(),
+                    answersCompleter: completer1,
+                  ),
+                  onDecision: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.text('Claude Code Question'), findsOneWidget);
+        expect(find.text('macOS scope'), findsOneWidget);
+        expect(find.text('Keep macOS target (Recommended)'), findsOneWidget);
+        expect(find.text('Full removal'), findsOneWidget);
+
+        await tester.tap(find.text('Full removal'));
+        await tester.pump();
+        await tester.tap(find.text('Submit Answer'));
+        await tester.pump();
+        expect(await completer1.future, {questionText: 'Full removal'});
+
+        // 2. Custom answer overrides selected option
+        final completer2 = Completer<Map<String, String>?>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: PendingToolApprovalCard(
+                  key: const ValueKey('ask_card_2'),
+                  approval: PendingToolApproval(
+                    id: 'ask_ui_2',
+                    toolName: 'AskUserQuestion',
+                    arguments: input,
+                    riskLevel: ToolRiskLevel.read,
+                    completer: Completer<ToolApprovalDecision>(),
+                    answersCompleter: completer2,
+                  ),
+                  onDecision: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.enterText(
+          find.byType(TextField),
+          'Keep macOS but update tasks.md',
+        );
+        await tester.tap(find.text('Submit Answer'));
+        await tester.pump();
+        expect(await completer2.future, {
+          questionText: 'Keep macOS but update tasks.md',
+        });
+
+        // 3. Dismiss completes with null
+        final completer3 = Completer<Map<String, String>?>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: PendingToolApprovalCard(
+                  key: const ValueKey('ask_card_3'),
+                  approval: PendingToolApproval(
+                    id: 'ask_ui_3',
+                    toolName: 'AskUserQuestion',
+                    arguments: input,
+                    riskLevel: ToolRiskLevel.read,
+                    completer: Completer<ToolApprovalDecision>(),
+                    answersCompleter: completer3,
+                  ),
+                  onDecision: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Dismiss'));
+        await tester.pump();
+        expect(await completer3.future, isNull);
+      },
+    );
   });
+}
+
+class _FakeMissingClaudeCodeService extends ClaudeCodeService {
+  int probeCount = 0;
+
+  @override
+  Future<ClaudeCodeDetectedInfo> probeCli({
+    String? customPath,
+    String? workspaceDir,
+  }) async {
+    probeCount++;
+    return const ClaudeCodeDetectedInfo(available: false);
+  }
 }

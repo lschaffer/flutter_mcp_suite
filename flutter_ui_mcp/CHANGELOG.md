@@ -1,3 +1,15 @@
+## 1.5.39
+
+* **Interactive `AskUserQuestion` Pass-Through (`flutter_ui_mcp_widget.dart`)**:
+  * Wired `onAskUserQuestionSubmitted: _controller.respondToAskUserQuestion` to `PendingToolApprovalCard`.
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.33`) and `flutter_ui_mcp_core` (`^1.5.39`) with interactive Claude Code `AskUserQuestion` handling.
+
+## 1.5.38
+
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.32`) and `flutter_ui_mcp_core` (`^1.5.38`) with Windows Claude Code CLI space-safe `.cmd` spawning, directory/quote-safe path resolution, and the missing-CLI install confirmation prompt.
+
 ## 1.5.37
 
 * **Synchronized Suite Upgrade & Agent Discovery Docs**:

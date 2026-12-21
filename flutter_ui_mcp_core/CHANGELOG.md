@@ -1,3 +1,19 @@
+## 1.5.39
+
+* **Interactive Claude Code `AskUserQuestion` Support (`tool_permission_service.dart`, `playground_controller.dart`, `pending_tool_approval_card.dart`, `mcp_chat_view.dart`)**:
+  * Intercepted Claude Code `can_use_tool` requests for `AskUserQuestion`, invoking optional `PlaygroundController.onAskUserQuestion` or falling back to a built-in inline `_AskUserQuestionCard` inside `PendingToolApprovalCard` (single-select, multi-select, custom answer, and dismiss), and replying with `updatedInput: {...input, 'answers': answers}` (`always: false`).
+  * Exported `AskUserQuestionHandler`, added `PendingToolApproval.answersCompleter` / `isAskUserQuestion`, and added `PlaygroundController.respondToAskUserQuestion(...)`.
+* **Dependency Upgrade & Tests**:
+  * Upgraded `dart_mcp_core` (`^1.5.33`); added controller and widget tests for `AskUserQuestion` in `test/claude_code_ui_test.dart`.
+
+## 1.5.38
+
+* **Missing Claude Code CLI Install Prompt (`claude_code_config_panel.dart`, `playground_controller.dart`, `mcp_chat_view.dart`)**:
+  * Added exported `showClaudeCliInstallDialog(...)` warning dialog: when `npm` is detected via `ClaudeCodeService.findNpmCliPath()`, asks confirmation to run `npm install -g @anthropic-ai/claude-code` with `SteppedThinkingSpinner` and streamed monospace output; when `npm` is missing, displays copyable native installer (`irm https://claude.ai/install.ps1 | iex` / `curl -fsSL https://claude.ai/install.sh | bash`) and Node.js instructions.
+  * Added `Install Claude CLI` button inside `ClaudeCodeConfigPanel`'s missing-CLI banner (auto re-probing after a successful install) and wired `PlaygroundController.claudeCliMissingPromptPending` / `consumeClaudeCliMissingPrompt()` on `CLAUDE_NOT_FOUND` events so `McpChatView` opens the prompt automatically.
+* **Dependency Upgrade & Tests**:
+  * Upgraded `dart_mcp_core` (`^1.5.32`); added widget tests in `test/claude_code_ui_test.dart`.
+
 ## 1.5.37
 
 * **Deterministic `system` + `tools` Prefix for Disk KV Caching (`playground_controller.dart`)**:

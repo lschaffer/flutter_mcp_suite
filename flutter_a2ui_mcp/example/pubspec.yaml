@@ -14,8 +14,8 @@ dependencies:
     sdk: flutter
   flutter_a2ui_mcp:
     path: ../
-  dart_mcp_core: ^1.5.31
-  flutter_ui_mcp_core: ^1.5.37
+  dart_mcp_core: ^1.5.33
+  flutter_ui_mcp_core: ^1.5.39
   mcp_playground_shared_tools:
     path: shared_tools
   http: ^1.7.0

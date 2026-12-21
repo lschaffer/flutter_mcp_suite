@@ -1,3 +1,13 @@
+## 1.2.23
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.33`) and `flutter_ui_mcp_core` (`^1.5.39`) with interactive Claude Code `AskUserQuestion` handling.
+
+## 1.2.22
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.32`) and `flutter_ui_mcp_core` (`^1.5.38`) with Windows Claude Code CLI space-safe `.cmd` spawning, directory/quote-safe path resolution, and the missing-CLI install confirmation prompt.
+
 ## 1.2.21
 
 - **A2UI 1.0 Express DSL Recovery for Small/Local Models (`a2ui_chat_controller.dart`)**:

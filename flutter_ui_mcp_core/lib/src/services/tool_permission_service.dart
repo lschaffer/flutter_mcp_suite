@@ -20,6 +20,13 @@ enum ToolApprovalDecision {
   acceptEditsInWorkspace,
 }
 
+/// Optional callback invoked when Claude Code emits an `AskUserQuestion`
+/// `can_use_tool` request. Return a map of `question -> answer`, or `null`
+/// to dismiss/skip.
+typedef AskUserQuestionHandler = Future<Map<String, String>?> Function(
+  List<Map<String, dynamic>> questions,
+);
+
 /// Represents a paused tool call waiting for human confirmation.
 class PendingToolApproval {
   final String id;
@@ -27,6 +34,7 @@ class PendingToolApproval {
   final Map<String, dynamic> arguments;
   final ToolRiskLevel riskLevel;
   final Completer<ToolApprovalDecision> completer;
+  final Completer<Map<String, String>?>? answersCompleter;
 
   PendingToolApproval({
     required this.id,
@@ -34,7 +42,15 @@ class PendingToolApproval {
     required this.arguments,
     required this.riskLevel,
     required this.completer,
+    this.answersCompleter,
   });
+
+  /// True when this pending request is a Claude Code `AskUserQuestion` prompt
+  /// expecting structured `answers` via [answersCompleter].
+  bool get isAskUserQuestion =>
+      toolName == 'AskUserQuestion' &&
+      arguments['questions'] is List &&
+      answersCompleter != null;
 }
 
 /// Manages human-in-the-loop tool permissions across read, write, delete,
