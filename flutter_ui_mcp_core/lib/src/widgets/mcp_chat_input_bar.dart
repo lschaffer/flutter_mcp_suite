@@ -3,6 +3,7 @@ import 'package:dart_mcp_core/dart_mcp_core.dart';
 import '../../playground_controller.dart';
 import 'active_skill_banner.dart';
 import 'dynamic_skill_dock.dart';
+import 'prompt_queue_panel.dart';
 import 'sub_prompt_list_editor.dart';
 
 /// A standalone, reusable chat prompt input bar with attachment previews,
@@ -120,6 +121,10 @@ class McpChatInputBar extends StatelessWidget {
                     controller: playgroundController!,
                     padding: const EdgeInsets.only(bottom: 4.0),
                   ),
+                PromptQueuePanel(
+                  controller: playgroundController!,
+                  padding: const EdgeInsets.only(bottom: 6.0),
+                ),
               ],
               _buildAttachmentPreviews(context, theme),
               SubPromptListEditor(
@@ -128,9 +133,10 @@ class McpChatInputBar extends StatelessWidget {
                 availableToolGroups: availableToolGroups ?? const [],
                 minLines: 1,
                 maxLines: 6,
+                onSubmitted: onSend,
                 hintText: hintText ??
                     (isGenerating
-                        ? 'Agent is working...'
+                        ? 'Add a follow-up to the queue...'
                         : 'Type a message, paste image/doc (Ctrl+V), or ask a tool...'),
                 leading: leading ??
                     Column(
@@ -143,7 +149,7 @@ class McpChatInputBar extends StatelessWidget {
                             padding: const EdgeInsets.all(4),
                             constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                             visualDensity: VisualDensity.compact,
-                            onPressed: isGenerating ? null : onAttach,
+                            onPressed: onAttach,
                           ),
                         if (onPaste != null)
                           IconButton(
@@ -152,41 +158,65 @@ class McpChatInputBar extends StatelessWidget {
                             padding: const EdgeInsets.all(4),
                             constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                             visualDensity: VisualDensity.compact,
-                            onPressed: isGenerating ? null : onPaste,
+                            onPressed: onPaste,
                           ),
                       ],
                     ),
                 trailing: trailing ??
-                    (isGenerating
-                        ? IconButton(
-                            icon: Container(
-                              width: 26,
-                              height: 26,
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.errorContainer,
-                                shape: BoxShape.circle,
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: controller,
+                      builder: (context, value, _) {
+                        final hasDraft =
+                            value.text.trim().isNotEmpty ||
+                            attachments.isNotEmpty;
+                        if (isGenerating) {
+                          return Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: Icon(
+                                  Icons.send_rounded,
+                                  color: hasDraft
+                                      ? theme.colorScheme.primary
+                                      : theme.disabledColor,
+                                ),
+                                tooltip: 'Add to queue',
+                                onPressed: hasDraft ? onSend : null,
                               ),
-                              child: Icon(
-                                Icons.stop_rounded,
-                                size: 16,
-                                color: theme.colorScheme.onErrorContainer,
+                              IconButton(
+                                icon: Container(
+                                  width: 26,
+                                  height: 26,
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.errorContainer,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    Icons.stop_rounded,
+                                    size: 16,
+                                    color: theme.colorScheme.onErrorContainer,
+                                  ),
+                                ),
+                                tooltip: 'Stop generation',
+                                onPressed: onCancel ??
+                                    () => playgroundController
+                                        ?.cancelGeneration(),
                               ),
-                            ),
-                            tooltip: 'Stop generation',
-                            onPressed: onCancel ??
-                                () => playgroundController?.cancelGeneration(),
-                          )
-                        : IconButton(
-                            icon: Icon(
-                              Icons.send_rounded,
-                              color: controller.text.trim().isNotEmpty ||
-                                      attachments.isNotEmpty
-                                  ? theme.colorScheme.primary
-                                  : theme.disabledColor,
-                            ),
-                            tooltip: 'Send',
-                            onPressed: onSend,
-                          )),
+                            ],
+                          );
+                        }
+                        return IconButton(
+                          icon: Icon(
+                            Icons.send_rounded,
+                            color: hasDraft
+                                ? theme.colorScheme.primary
+                                : theme.disabledColor,
+                          ),
+                          tooltip: 'Send',
+                          onPressed: hasDraft ? onSend : null,
+                        );
+                      },
+                    ),
               ),
             ],
           ),

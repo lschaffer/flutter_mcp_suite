@@ -500,8 +500,10 @@ class _McpPlaygroundState extends State<McpPlayground> {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty && _attachments.isEmpty && _controller.pendingParts.isEmpty) return;
 
-    final loaded = await _ensureEmbeddedModelLoaded();
-    if (!loaded) return;
+    if (!_controller.isGenerating) {
+      final loaded = await _ensureEmbeddedModelLoaded();
+      if (!loaded) return;
+    }
 
     final listToSend = List<MessageAttachment>.from(_attachments);
     _inputCtrl.clear();
@@ -2469,10 +2471,15 @@ class _McpPlaygroundState extends State<McpPlayground> {
                 controller: _controller,
                 padding: const EdgeInsets.only(bottom: 4.0),
               ),
+              PromptQueuePanel(
+                controller: _controller,
+                padding: const EdgeInsets.only(bottom: 6.0),
+              ),
               _buildAttachmentPreviews(),
               SubPromptListEditor(
                 controller: _inputCtrl,
                 chatMode: _chatMode,
+                onSubmitted: _handleSend,
                 onClipboardMediaBatch: (mediaList) =>
                     _handleClipboardPaste(mediaList),
                 availableToolGroups: _getToolsetGroups()
@@ -2487,7 +2494,7 @@ class _McpPlaygroundState extends State<McpPlayground> {
                 minLines: 1,
                 maxLines: 6,
                 hintText: isGen
-                    ? 'Agent is working...'
+                    ? 'Add a follow-up to the queue...'
                     : 'Type a message, paste image/doc (Ctrl+V), or ask a tool...',
                 leading: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -2498,7 +2505,7 @@ class _McpPlaygroundState extends State<McpPlayground> {
                       padding: const EdgeInsets.all(4),
                       constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                       visualDensity: VisualDensity.compact,
-                      onPressed: isGen ? null : _pickAttachments,
+                      onPressed: _pickAttachments,
                     ),
                     IconButton(
                       icon: const Icon(Icons.content_paste_go_outlined),
@@ -2506,27 +2513,48 @@ class _McpPlaygroundState extends State<McpPlayground> {
                       padding: const EdgeInsets.all(4),
                       constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                       visualDensity: VisualDensity.compact,
-                      onPressed: isGen ? null : () => _handleClipboardPaste(),
+                      onPressed: () => _handleClipboardPaste(),
                     ),
                   ],
                 ),
                 trailing: isGen
-                    ? IconButton(
-                        icon: Container(
-                          width: 26,
-                          height: 26,
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.errorContainer,
-                            shape: BoxShape.circle,
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              Icons.send_rounded,
+                              color:
+                                  showButton &&
+                                      _controller.activeLlmConfig.isConfigured
+                                  ? theme.colorScheme.primary
+                                  : Colors.grey,
+                            ),
+                            tooltip: 'Add to queue',
+                            onPressed:
+                                showButton &&
+                                    _controller.activeLlmConfig.isConfigured
+                                ? _handleSend
+                                : null,
                           ),
-                          child: Icon(
-                            Icons.stop_rounded,
-                            size: 16,
-                            color: theme.colorScheme.onErrorContainer,
+                          IconButton(
+                            icon: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.errorContainer,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.stop_rounded,
+                                size: 16,
+                                color: theme.colorScheme.onErrorContainer,
+                              ),
+                            ),
+                            tooltip: 'Stop generation',
+                            onPressed: () => _controller.cancelGeneration(),
                           ),
-                        ),
-                        tooltip: 'Stop generation',
-                        onPressed: () => _controller.cancelGeneration(),
+                        ],
                       )
                     : IconButton(
                         icon: Icon(

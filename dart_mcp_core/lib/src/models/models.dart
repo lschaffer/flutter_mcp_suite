@@ -1136,6 +1136,10 @@ class ChatMessage {
   final List<MessageAttachment>? attachments;
   final List<ChatContentPart>? parts;
 
+  /// True for intermediate narration/progress messages emitted before tool calls
+  /// (rendered as compact collapsible cards in chat UIs).
+  final bool isIntermediate;
+
   const ChatMessage({
     required this.id,
     required this.content,
@@ -1148,6 +1152,7 @@ class ChatMessage {
     this.thoughtSignature,
     this.attachments,
     this.parts,
+    this.isIntermediate = false,
   });
 
   /// Factory helper for creating a user message.
@@ -1173,12 +1178,14 @@ class ChatMessage {
     String content, {
     String? id,
     DateTime? timestamp,
+    bool isIntermediate = false,
   }) {
     return ChatMessage(
       id: id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       content: content,
       role: ChatRole.assistant,
       timestamp: timestamp ?? DateTime.now(),
+      isIntermediate: isIntermediate,
     );
   }
 
@@ -1208,6 +1215,7 @@ class ChatMessage {
     String? thoughtSignature,
     List<MessageAttachment>? attachments,
     List<ChatContentPart>? parts,
+    bool? isIntermediate,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -1221,6 +1229,7 @@ class ChatMessage {
       thoughtSignature: thoughtSignature ?? this.thoughtSignature,
       attachments: attachments ?? this.attachments,
       parts: parts ?? this.parts,
+      isIntermediate: isIntermediate ?? this.isIntermediate,
     );
   }
 
@@ -1238,6 +1247,7 @@ class ChatMessage {
       'attachments': attachments!.map((a) => a.toJson()).toList(),
     if (parts != null)
       'parts': parts!.map((p) => p.toJson()).toList(),
+    if (isIntermediate) 'isIntermediate': true,
   };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -1271,6 +1281,7 @@ class ChatMessage {
                 .map((p) => ChatContentPart.fromJson(p as Map<String, dynamic>))
                 .toList()
           : null,
+      isIntermediate: json['isIntermediate'] as bool? ?? false,
     );
   }
 }

@@ -769,6 +769,194 @@ void main() {
       },
     );
   });
+
+  group('Todo #35: Intermediate narration splitting, compact ChatBubble & bg auto-continue', () {
+    test('multi-tool Claude turn splits intermediate narration above each tool call without re-displaying it', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeSvc = _FakeClaudeCodeService();
+      final ctrl = PlaygroundController(
+        storageDelegate: _InMemoryStorageDelegate(),
+        initialLlmConfig: const LlmConfig(
+          provider: LlmProvider.claudeCode,
+          model: 'opus',
+          apiKey: '',
+        ),
+        claudeCodeService: fakeSvc,
+      );
+      addTearDown(() async {
+        ctrl.dispose();
+        await fakeSvc.dispose();
+      });
+
+      final turn = ctrl.sendMessage('Run multi-step refactor');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      fakeSvc.emit(const ClaudeChunkEvent('Checking phase 1 files.'));
+      fakeSvc.emit(
+        const ClaudeToolUseEvent(
+          toolId: 't1',
+          toolName: 'Read',
+          input: {'path': 'a.dart'},
+        ),
+      );
+      fakeSvc.emit(
+        const ClaudeToolResultEvent(
+          toolId: 't1',
+          toolName: 'Read',
+          isError: false,
+          output: 'file a',
+        ),
+      );
+      fakeSvc.emit(const ClaudeChunkEvent('Now checking phase 2 files.'));
+      fakeSvc.emit(
+        const ClaudeToolUseEvent(
+          toolId: 't2',
+          toolName: 'Read',
+          input: {'path': 'b.dart'},
+        ),
+      );
+      fakeSvc.emit(
+        const ClaudeToolResultEvent(
+          toolId: 't2',
+          toolName: 'Read',
+          isError: false,
+          output: 'file b',
+        ),
+      );
+      fakeSvc.emit(const ClaudeChunkEvent('All done — here is the final summary.'));
+      fakeSvc.emit(const ClaudeDoneEvent(sessionId: 'fake-sess-1'));
+      await turn;
+
+      final assistantMsgs = ctrl.messages
+          .where(
+            (m) => m.role == ChatRole.assistant && m.type == MessageType.text,
+          )
+          .toList();
+      expect(assistantMsgs.length, 3);
+      expect(assistantMsgs[0].content, 'Checking phase 1 files.');
+      expect(assistantMsgs[0].isIntermediate, isTrue);
+      expect(assistantMsgs[1].content, 'Now checking phase 2 files.');
+      expect(assistantMsgs[1].isIntermediate, isTrue);
+      expect(
+        assistantMsgs[2].content,
+        'All done — here is the final summary.',
+      );
+      expect(assistantMsgs[2].isIntermediate, isFalse);
+
+      // Verify ordering: note1 < t1 < note2 < t2 < final
+      final idxNote1 = ctrl.messages.indexOf(assistantMsgs[0]);
+      final idxT1 = ctrl.messages.indexWhere((m) => m.id == 't1');
+      final idxNote2 = ctrl.messages.indexOf(assistantMsgs[1]);
+      final idxT2 = ctrl.messages.indexWhere((m) => m.id == 't2');
+      final idxFinal = ctrl.messages.indexOf(assistantMsgs[2]);
+      expect(idxNote1 < idxT1, isTrue);
+      expect(idxT1 < idxNote2, isTrue);
+      expect(idxNote2 < idxT2, isTrue);
+      expect(idxT2 < idxFinal, isTrue);
+    });
+
+    testWidgets(
+      'ChatBubble renders isIntermediate message as compact 3-line Step note card with expand and zoom_in magnifier',
+      (tester) async {
+        final msg = ChatMessage.assistant(
+          'Line 1 narration\nLine 2 narration\nLine 3 narration\nLine 4 hidden when collapsed',
+          isIntermediate: true,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ChatBubble(message: msg),
+            ),
+          ),
+        );
+
+        expect(find.text('Step note'), findsOneWidget);
+        expect(find.byIcon(Icons.zoom_in), findsOneWidget);
+        final collapsedText = tester.widget<Text>(find.textContaining('Line 1'));
+        expect(collapsedText.maxLines, 3);
+        expect(collapsedText.overflow, TextOverflow.ellipsis);
+
+        // Expand inline
+        await tester.tap(find.byTooltip('Expand'));
+        await tester.pump();
+        expect(find.byType(SelectableText), findsOneWidget);
+
+        // Open full-screen dialog via zoom_in magnifier
+        await tester.tap(find.byIcon(Icons.zoom_in));
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+      },
+    );
+
+    test('PlaygroundController tracks background tasks and attaches to idle auto-continuation', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeSvc = _FakeClaudeCodeService();
+      final ctrl = PlaygroundController(
+        storageDelegate: _InMemoryStorageDelegate(),
+        initialLlmConfig: const LlmConfig(
+          provider: LlmProvider.claudeCode,
+          model: 'opus',
+          apiKey: '',
+        ),
+        claudeCodeService: fakeSvc,
+      );
+      addTearDown(() async {
+        ctrl.dispose();
+        await fakeSvc.dispose();
+      });
+
+      final firstTurn = ctrl.sendMessage('Run background test');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      const bgTask = ClaudeBackgroundTaskInfo(
+        taskId: 'bg_1',
+        description: 'cargo test',
+        startedAtMs: 1,
+        updatedAtMs: 1,
+      );
+      fakeSvc.emit(
+        const ClaudeBackgroundTaskStartedEvent(
+          task: bgTask,
+          activeTasks: [bgTask],
+        ),
+      );
+      fakeSvc.emit(const ClaudeChunkEvent('Waiting for background test.'));
+      fakeSvc.emit(const ClaudeDoneEvent(sessionId: 'fake-sess-1'));
+      await firstTurn;
+
+      expect(ctrl.claudeBackgroundTasks.length, 1);
+      expect(ctrl.isGenerating, isFalse);
+
+      fakeSvc.emit(
+        const ClaudeBackgroundTaskDoneEvent(
+          taskId: 'bg_1',
+          description: 'cargo test',
+          status: 'completed',
+          summary: 'ok',
+          remainingCount: 0,
+          activeTasks: [],
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.claudeBackgroundTasks, isEmpty);
+
+      // Simulate ClaudeCodeService idle auto-continuation waking up
+      fakeSvc.emit(const ClaudeStartEvent());
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.isGenerating, isTrue);
+
+      fakeSvc.emit(const ClaudeChunkEvent('Tests passed — rebuilding now.'));
+      fakeSvc.emit(const ClaudeDoneEvent(sessionId: 'fake-sess-1'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(ctrl.isGenerating, isFalse);
+      expect(
+        ctrl.messages.any(
+          (m) => m.content == 'Tests passed — rebuilding now.',
+        ),
+        isTrue,
+      );
+    });
+  });
 }
 
 class _FakeMissingClaudeCodeService extends ClaudeCodeService {

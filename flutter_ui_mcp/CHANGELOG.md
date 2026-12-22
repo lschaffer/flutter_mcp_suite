@@ -1,3 +1,10 @@
+## 1.5.40
+
+* **Prompt Queue & Active Composer While Generating (`flutter_ui_mcp_widget.dart`)**:
+  * Added `PromptQueuePanel` above the composer in `_buildInputBar`, kept input, attach, and paste active while generating with `'Add a follow-up to the queue...'` hint, plain-`Enter` submit, and dual **Add to queue** + **Stop** buttons.
+* **Synchronized Suite Upgrade**:
+  * Upgraded `dart_mcp_core` (`^1.5.34`) and `flutter_ui_mcp_core` (`^1.5.40`) with mid-turn steering, compact 3-line `Step note` intermediate cards, and Claude Code background task tracking / idle auto-continue.
+
 ## 1.5.39
 
 * **Interactive `AskUserQuestion` Pass-Through (`flutter_ui_mcp_widget.dart`)**:

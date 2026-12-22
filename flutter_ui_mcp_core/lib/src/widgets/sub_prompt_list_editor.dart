@@ -62,6 +62,7 @@ class SubPromptListEditor extends StatefulWidget {
     this.onToolSelectionChanged,
     this.onClipboardMedia,
     this.onClipboardMediaBatch,
+    this.onSubmitted,
     this.leading,
     this.trailing,
   });
@@ -76,6 +77,7 @@ class SubPromptListEditor extends StatefulWidget {
   final VoidCallback? onToolSelectionChanged;
   final ValueChanged<ClipboardPayload>? onClipboardMedia;
   final ValueChanged<List<ClipboardPayload>>? onClipboardMediaBatch;
+  final VoidCallback? onSubmitted;
   final Widget? leading;
   final Widget? trailing;
 
@@ -411,6 +413,27 @@ class _SubPromptListEditorState extends State<SubPromptListEditor> {
       ),
     );
 
+    final submitWrapped = (widget.onSubmitted != null && index == 0)
+        ? Focus(
+            onKeyEvent: (node, event) {
+              if (event is KeyDownEvent &&
+                  (event.logicalKey == LogicalKeyboardKey.enter ||
+                      event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+                final kb = HardwareKeyboard.instance;
+                if (!kb.isShiftPressed &&
+                    !kb.isControlPressed &&
+                    !kb.isAltPressed &&
+                    !kb.isMetaPressed) {
+                  widget.onSubmitted!();
+                  return KeyEventResult.handled;
+                }
+              }
+              return KeyEventResult.ignored;
+            },
+            child: textField,
+          )
+        : textField;
+
     final wrappedField = (widget.onClipboardMedia != null ||
             widget.onClipboardMediaBatch != null)
         ? Actions(
@@ -452,9 +475,9 @@ class _SubPromptListEditorState extends State<SubPromptListEditor> {
                 },
               ),
             },
-            child: textField,
+            child: submitWrapped,
           )
-        : textField;
+        : submitWrapped;
 
     if (widget.leading == null && widget.trailing == null) {
       return wrappedField;

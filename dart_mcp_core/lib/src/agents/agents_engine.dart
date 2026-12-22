@@ -42,6 +42,12 @@ class AgentLogEvent extends AgentEvent {
   AgentLogEvent(this.message);
 }
 
+/// Event emitted when a mid-turn steered user message is injected into a running agent loop.
+class AgentSteerInjectedEvent extends AgentEvent {
+  final String message;
+  AgentSteerInjectedEvent(this.message);
+}
+
 /// Tool call result event.
 class AgentToolResultEvent extends AgentEvent {
   final String toolName;
@@ -448,6 +454,32 @@ class McpAgentEngine {
   // Per-agent cancel tokens
   final Map<String, bool> _cancelTokens = {};
 
+  // Per-agent mid-turn steering buffer
+  final Map<String, List<ChatMessage>> _pendingSteerMessages = {};
+
+  /// Queues a user steering message to be injected into an actively running
+  /// agent loop before the next LLM iteration.
+  ///
+  /// Returns `true` if [agentKey] is currently running and the message was
+  /// queued for injection; `false` otherwise.
+  bool injectUserMessage(
+    String agentKey,
+    String text, {
+    List<ChatContentPart>? parts,
+  }) {
+    if (_statuses[agentKey] != AgentStatus.running) return false;
+    if (text.trim().isEmpty && (parts == null || parts.isEmpty)) return false;
+    final msg = ChatMessage(
+      id: _uuid.v4(),
+      content: text,
+      role: ChatRole.user,
+      timestamp: DateTime.now(),
+      parts: parts,
+    );
+    _pendingSteerMessages.putIfAbsent(agentKey, () => <ChatMessage>[]).add(msg);
+    return true;
+  }
+
   /// Maximum tool loop iterations per sub-prompt step.
   static const int defaultMaxToolIterations = 400;
   final int maxToolIterations;
@@ -764,6 +796,7 @@ class McpAgentEngine {
   /// Cancel a running agent execution.
   void cancel(String agentKey) {
     _cancelTokens[agentKey] = true;
+    _pendingSteerMessages.remove(agentKey);
     _log('Cancellation requested for agent: $agentKey');
   }
 
@@ -1352,6 +1385,17 @@ class McpAgentEngine {
         final stepNewMsgs = <ChatMessage>[];
         bool continueLoop = step.isNoTools ? false : true;
 
+        void drainSteerMessages() {
+          final queued = _pendingSteerMessages.remove(agentKey);
+          if (queued == null || queued.isEmpty) return;
+          for (final msg in queued) {
+            messages.add(msg);
+            stepNewMsgs.add(msg);
+            emit(AgentSteerInjectedEvent(msg.content));
+            _log('[Steer] Injected user message: ${msg.content}');
+          }
+        }
+
         while (continueLoop) {
           if (_cancelTokens[agentKey] == true) {
             final cancelMsg = 'Execution cancelled by user.';
@@ -1368,6 +1412,8 @@ class McpAgentEngine {
             onLog?.call(cancelMsg);
             break;
           }
+
+          drainSteerMessages();
 
           final effectiveMaxIterations =
               agent.maxToolIterations ?? agent.llmConfig.maxToolIterations;
@@ -1648,7 +1694,9 @@ class McpAgentEngine {
 
             _log('Assistant Response: $replyText');
             lastResponse = replyText;
-            continueLoop = false;
+            final hasSteer =
+                _pendingSteerMessages[agentKey]?.isNotEmpty ?? false;
+            continueLoop = hasSteer;
           } else {
             final call = response.toolCalls.first;
             _log(
@@ -1939,6 +1987,8 @@ class McpAgentEngine {
             onToolResult?.call(call.name, toolArgs, responseContentText);
             _log('Tool Result: $responseContentText');
 
+            drainSteerMessages();
+
             final bool shouldStop =
                 step.stopAfterToolCall || nextNeedsToolResult || result.requestStop;
             if (shouldStop) {
@@ -2010,6 +2060,7 @@ class McpAgentEngine {
       _log('Agent "${agent.name}" failed: $e\n$stack');
       rethrow;
     } finally {
+      _pendingSteerMessages.remove(agentKey);
       // Clean up MCP connections
       final manager = _mcpManagers.remove(agentKey);
       if (manager != null) {

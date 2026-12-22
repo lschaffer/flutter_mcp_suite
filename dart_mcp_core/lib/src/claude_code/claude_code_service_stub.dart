@@ -10,15 +10,19 @@ class ClaudeCodeService {
   final StreamController<ClaudeCodeEvent> _eventsController =
       StreamController<ClaudeCodeEvent>.broadcast();
   final ClaudeParserState state = ClaudeParserState();
+  final Duration autoContinueDelay;
   ClaudeCodeConfig _config;
 
-  ClaudeCodeService({ClaudeCodeConfig initialConfig = const ClaudeCodeConfig()})
-      : _config = initialConfig;
+  ClaudeCodeService({
+    ClaudeCodeConfig initialConfig = const ClaudeCodeConfig(),
+    this.autoContinueDelay = const Duration(milliseconds: 2500),
+  }) : _config = initialConfig;
 
   Stream<ClaudeCodeEvent> get events => _eventsController.stream;
   ClaudeCodeConfig get config => _config;
   List<ClaudeModelOption> get models => state.models;
   ClaudeRateLimitInfo? get rateLimit => state.rateLimit;
+  List<ClaudeBackgroundTaskInfo> get activeBackgroundTasks => const [];
   bool get isRunning => false;
   String? get detectedVersion => null;
   String? get detectedPath => null;
@@ -75,6 +79,13 @@ class ClaudeCodeService {
     List<({String mimeType, String base64Data})> images = const [],
     List<String> contextFiles = const [],
   }) {}
+
+  bool steerPrompt(
+    String text, {
+    List<({String mimeType, String base64Data})> images = const [],
+    List<String> contextFiles = const [],
+  }) =>
+      false;
 
   void respondPermission(
     String requestId, {

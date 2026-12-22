@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'package:dart_mcp_core/dart_mcp_core.dart';
 import 'src/utils/platform_io/platform_io.dart';
+import 'src/models/queued_prompt.dart';
 import 'src/models/skill_def.dart';
 import 'src/models/system_prompt_template.dart';
 import 'src/models/workflow_def.dart';
@@ -532,6 +533,170 @@ class PlaygroundController extends ChangeNotifier {
   int _claudeTotalTokens = 0;
   double? _claudeEstimatedCostUsd;
   bool _claudeCliMissingPromptPending = false;
+  List<ClaudeBackgroundTaskInfo> _claudeBackgroundTasks = const [];
+
+  /// Active background tasks currently running inside Claude Code CLI.
+  List<ClaudeBackgroundTaskInfo> get claudeBackgroundTasks =>
+      List.unmodifiable(_claudeBackgroundTasks);
+
+  /// Triggers a manual continuation turn after Claude Code background tasks finish.
+  Future<void> continueClaudeBackgroundTasks() async {
+    if (_generating || !isClaudeCodeActive) return;
+    await sendMessage(
+      'Continue reviewing the completed background task outputs.',
+    );
+  }
+
+  // ── Prompt Queue & Mid-Turn Steering (Todo #34) ────────────────
+  final List<QueuedPrompt> _promptQueue = [];
+  final List<ChatMessage> _pendingSteerMessages = [];
+  bool _steerInterruptRequested = false;
+
+  /// Prompts queued to run automatically after the active turn finishes.
+  List<QueuedPrompt> get promptQueue => List.unmodifiable(_promptQueue);
+
+  /// Appends a follow-up prompt (with optional attachments/parts) to the queue.
+  QueuedPrompt enqueuePrompt(
+    String text, {
+    List<MessageAttachment>? attachments,
+    List<ChatContentPart>? parts,
+  }) {
+    final item = QueuedPrompt(
+      id: _uuid.v4(),
+      text: text,
+      attachments: attachments != null
+          ? List<MessageAttachment>.unmodifiable(attachments)
+          : const [],
+      parts: parts != null
+          ? List<ChatContentPart>.unmodifiable(parts)
+          : const [],
+      createdAt: DateTime.now(),
+    );
+    _promptQueue.add(item);
+    notifyListeners();
+    return item;
+  }
+
+  /// Moves a queued prompt one slot earlier in execution order.
+  void moveQueuedPromptUp(String id) {
+    final idx = _promptQueue.indexWhere((q) => q.id == id);
+    if (idx <= 0) return;
+    final item = _promptQueue.removeAt(idx);
+    _promptQueue.insert(idx - 1, item);
+    notifyListeners();
+  }
+
+  /// Moves a queued prompt one slot later in execution order.
+  void moveQueuedPromptDown(String id) {
+    final idx = _promptQueue.indexWhere((q) => q.id == id);
+    if (idx == -1 || idx >= _promptQueue.length - 1) return;
+    final item = _promptQueue.removeAt(idx);
+    _promptQueue.insert(idx + 1, item);
+    notifyListeners();
+  }
+
+  /// Reorders a queued prompt from [oldIndex] to [newIndex].
+  void reorderQueuedPrompt(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _promptQueue.length) return;
+    var target = newIndex;
+    if (oldIndex < target) target -= 1;
+    if (target < 0 || target >= _promptQueue.length || target == oldIndex) {
+      return;
+    }
+    final item = _promptQueue.removeAt(oldIndex);
+    _promptQueue.insert(target, item);
+    notifyListeners();
+  }
+
+  /// Removes a single queued prompt by [id].
+  void removeQueuedPrompt(String id) {
+    final before = _promptQueue.length;
+    _promptQueue.removeWhere((q) => q.id == id);
+    if (_promptQueue.length != before) {
+      notifyListeners();
+    }
+  }
+
+  /// Removes all queued prompts.
+  void clearPromptQueue() {
+    if (_promptQueue.isEmpty) return;
+    _promptQueue.clear();
+    notifyListeners();
+  }
+
+  /// Immediately sends (or mid-turn steers) the queued prompt matching [id].
+  Future<void> sendQueuedPromptNow(String id) async {
+    final idx = _promptQueue.indexWhere((q) => q.id == id);
+    if (idx == -1) return;
+    final item = _promptQueue.removeAt(idx);
+    notifyListeners();
+
+    if (!_generating) {
+      if (item.parts.isNotEmpty) {
+        _pendingParts.addAll(item.parts);
+      }
+      await sendMessage(
+        item.text,
+        attachments: item.attachments.isNotEmpty ? item.attachments : null,
+      );
+      return;
+    }
+
+    final steerMsg = ChatMessage(
+      id: _uuid.v4(),
+      content: item.text,
+      role: ChatRole.user,
+      timestamp: DateTime.now(),
+      attachments: item.attachments.isNotEmpty ? item.attachments : null,
+      parts: item.parts.isNotEmpty ? item.parts : null,
+    );
+
+    void insertBeforeEmptyTrailingAssistant(ChatMessage msg) {
+      if (_messages.isNotEmpty &&
+          _messages.last.role == ChatRole.assistant &&
+          _messages.last.type == MessageType.text &&
+          _messages.last.content.isEmpty) {
+        _messages.insert(_messages.length - 1, msg);
+      } else {
+        _messages.add(msg);
+      }
+    }
+
+    if (isClaudeCodeActive) {
+      final images = <({String mimeType, String base64Data})>[];
+      for (final att in item.attachments) {
+        if (att.bytes != null && ImageOptimizer.isImageMime(att.mimeType)) {
+          images.add((
+            mimeType: att.mimeType,
+            base64Data: base64Encode(att.bytes!),
+          ));
+        }
+      }
+      final steered = claudeCodeService.steerPrompt(
+        item.text,
+        images: images,
+      );
+      if (steered) {
+        insertBeforeEmptyTrailingAssistant(steerMsg);
+        _log('[Steer] Sent mid-turn Claude Code frame: ${item.text}');
+        notifyListeners();
+      } else {
+        // Turn already finished — queue/dispatch normally.
+        enqueuePrompt(
+          item.text,
+          attachments: item.attachments,
+          parts: item.parts,
+        );
+      }
+      return;
+    }
+
+    insertBeforeEmptyTrailingAssistant(steerMsg);
+    _pendingSteerMessages.add(steerMsg);
+    _steerInterruptRequested = true;
+    _log('[Steer] Injected mid-turn user message: ${item.text}');
+    notifyListeners();
+  }
 
   /// True when a `CLAUDE_NOT_FOUND` error occurred and the UI should offer
   /// the missing-CLI install prompt.
@@ -725,6 +890,31 @@ class PlaygroundController extends ChangeNotifier {
               (_claudeEstimatedCostUsd ?? 0.0) + estimatedCostUsd;
         }
         notifyListeners();
+      case ClaudeBackgroundTaskStartedEvent(:final activeTasks):
+        _claudeBackgroundTasks = List<ClaudeBackgroundTaskInfo>.from(
+          activeTasks,
+        );
+        notifyListeners();
+      case ClaudeBackgroundTaskProgressEvent(:final activeTasks):
+        _claudeBackgroundTasks = List<ClaudeBackgroundTaskInfo>.from(
+          activeTasks,
+        );
+        notifyListeners();
+      case ClaudeBackgroundTaskDoneEvent(
+          :final taskId,
+          :final status,
+          :final description,
+          :final activeTasks,
+        ):
+        _claudeBackgroundTasks = List<ClaudeBackgroundTaskInfo>.from(
+          activeTasks,
+        );
+        _log('[ClaudeCode] Background task $taskId ($status): $description');
+        notifyListeners();
+      case ClaudeStartEvent():
+        if (!_generating && _activeClaudeTurn == null && isClaudeCodeActive) {
+          unawaited(_attachToClaudeAutoContinuation());
+        }
       case ClaudeErrorEvent(:final code):
         if (code == 'CLAUDE_NOT_FOUND') {
           _claudeCliMissingPromptPending = true;
@@ -2298,6 +2488,9 @@ class PlaygroundController extends ChangeNotifier {
     _messages.clear();
     _subAgents.clear();
     _pendingParts.clear();
+    _promptQueue.clear();
+    _pendingSteerMessages.clear();
+    _claudeBackgroundTasks = const [];
     _errorMessage = null;
     if (isClaudeCodeActive && _claudeCodeService != null) {
       _claudeCodeService!.clearSession();
@@ -2535,15 +2728,26 @@ class PlaygroundController extends ChangeNotifier {
     String text, {
     List<MessageAttachment>? attachments,
   }) async {
-    if ((text.trim().isEmpty &&
-            (attachments == null || attachments.isEmpty) &&
-            _pendingParts.isEmpty) ||
-        _generating) {
+    if (text.trim().isEmpty &&
+        (attachments == null || attachments.isEmpty) &&
+        _pendingParts.isEmpty) {
+      return;
+    }
+
+    if (_generating) {
+      final snapshotParts = List<ChatContentPart>.from(_pendingParts);
+      _pendingParts.clear();
+      enqueuePrompt(
+        text,
+        attachments: attachments,
+        parts: snapshotParts.isNotEmpty ? snapshotParts : null,
+      );
       return;
     }
 
     _errorMessage = null;
     _cancelRequested = false;
+    _steerInterruptRequested = false;
     _generating = true;
     notifyListeners();
 
@@ -3202,6 +3406,9 @@ class PlaygroundController extends ChangeNotifier {
             break;
           }
 
+          _pendingSteerMessages.clear();
+          _steerInterruptRequested = false;
+
           if (_maxToolIterations > 0 &&
               _toolIterationCount >= _maxToolIterations) {
             final limitMsg = ChatMessage(
@@ -3294,7 +3501,7 @@ class PlaygroundController extends ChangeNotifier {
                 tools: mcpTools,
                 systemPrompt: systemPrompt,
               )) {
-                if (_cancelRequested) break;
+                if (_cancelRequested || _steerInterruptRequested) break;
                 if (chunk.statusMessage != null &&
                     chunk.statusMessage!.isNotEmpty) {
                   _streamingStatus = chunk.statusMessage;
@@ -3324,6 +3531,7 @@ class PlaygroundController extends ChangeNotifier {
             }
 
             if (_cancelRequested) break;
+            if (_steerInterruptRequested) continue;
             response =
                 finalResponse ?? LLMResponse(text: textBuffer.toString());
           } else {
@@ -3351,6 +3559,7 @@ class PlaygroundController extends ChangeNotifier {
           }
 
           if (response.toolCalls.isEmpty) {
+            final hasSteer = _pendingSteerMessages.isNotEmpty;
             final replyText = response.text.trim().isNotEmpty
                 ? response.text
                 : (_chatMode
@@ -3363,12 +3572,37 @@ class PlaygroundController extends ChangeNotifier {
               content: replyText,
               role: ChatRole.assistant,
               timestamp: DateTime.now(),
+              isIntermediate: hasSteer,
             );
-            _messages.add(textMsg);
-            stepNewMsgs.add(textMsg);
+            if (!hasSteer || response.text.trim().isNotEmpty) {
+              if (hasSteer) {
+                final steerIdx = _messages.indexWhere(
+                  (m) => m.id == _pendingSteerMessages.first.id,
+                );
+                if (steerIdx != -1) {
+                  _messages.insert(steerIdx, textMsg);
+                } else {
+                  _messages.add(textMsg);
+                }
+              } else {
+                _messages.add(textMsg);
+              }
+              stepNewMsgs.add(textMsg);
+            }
             _log('Assistant Response: $replyText');
-            continueLoop = false;
+            continueLoop = hasSteer;
           } else {
+            if (response.text.trim().isNotEmpty) {
+              final noteMsg = ChatMessage(
+                id: _uuid.v4(),
+                content: response.text.trim(),
+                role: ChatRole.assistant,
+                timestamp: DateTime.now(),
+                isIntermediate: true,
+              );
+              _messages.add(noteMsg);
+              stepNewMsgs.add(noteMsg);
+            }
             final call = response.toolCalls.first;
             _log(
               'Assistant Tool Call: ${call.name} with arguments: ${jsonEncode(call.arguments)}',
@@ -3702,9 +3936,30 @@ class PlaygroundController extends ChangeNotifier {
         ),
       );
     } finally {
+      final wasCancelled = _cancelRequested;
       _generating = false;
       _cancelRequested = false;
+      _steerInterruptRequested = false;
       notifyListeners();
+      if (!wasCancelled && _promptQueue.isNotEmpty && !_isDisposed) {
+        final next = _promptQueue.removeAt(0);
+        if (next.parts.isNotEmpty) {
+          _pendingParts.addAll(next.parts);
+        }
+        notifyListeners();
+        Future.microtask(() {
+          if (!_isDisposed && !_generating) {
+            unawaited(
+              sendMessage(
+                next.text,
+                attachments: next.attachments.isNotEmpty
+                    ? next.attachments
+                    : null,
+              ),
+            );
+          }
+        });
+      }
     }
   }
 
@@ -3781,6 +4036,40 @@ class PlaygroundController extends ChangeNotifier {
   @visibleForTesting
   void debugFlushStreamingListeners() => _flushStreamingListeners();
 
+  Future<void> _attachToClaudeAutoContinuation() async {
+    if (_generating || _activeClaudeTurn != null || _isDisposed) return;
+    _generating = true;
+    _cancelRequested = false;
+    notifyListeners();
+    try {
+      await _runClaudeTurn(claudeCodeService, alreadyStarted: true);
+    } finally {
+      final wasCancelled = _cancelRequested;
+      _generating = false;
+      _cancelRequested = false;
+      notifyListeners();
+      if (!wasCancelled && _promptQueue.isNotEmpty && !_isDisposed) {
+        final next = _promptQueue.removeAt(0);
+        if (next.parts.isNotEmpty) {
+          _pendingParts.addAll(next.parts);
+        }
+        notifyListeners();
+        Future.microtask(() {
+          if (!_isDisposed && !_generating) {
+            unawaited(
+              sendMessage(
+                next.text,
+                attachments: next.attachments.isNotEmpty
+                    ? next.attachments
+                    : null,
+              ),
+            );
+          }
+        });
+      }
+    }
+  }
+
   Future<void> _sendMessageViaClaudeCode(
     String text, {
     required LlmConfig config,
@@ -3805,26 +4094,87 @@ class PlaygroundController extends ChangeNotifier {
     );
     _messages.add(userMsg);
 
-    final assistantId = _uuid.v4();
-    final streamMsg = ChatMessage(
-      id: assistantId,
-      content: '',
-      role: ChatRole.assistant,
-      timestamp: DateTime.now(),
-    );
-    _messages.add(streamMsg);
-    _streamingStatus = null;
-    notifyListeners();
-
     final desiredCfg = ClaudeCodeConfig.fromLlmConfig(config);
     svc.updateConfig(desiredCfg, restartIfRunning: false);
 
     final mode = (_codingSubMode == '/plan' || _codingSubMode == '/ask')
         ? 'plan'
         : 'code';
+
+    final images = <({String mimeType, String base64Data})>[];
+    if (attachments != null) {
+      for (final att in attachments) {
+        if (att.bytes != null && ImageOptimizer.isImageMime(att.mimeType)) {
+          images.add((
+            mimeType: att.mimeType,
+            base64Data: base64Encode(att.bytes!),
+          ));
+        }
+      }
+    }
+    final promptParts = <String>[
+      if (text.trim().isNotEmpty) text,
+      for (final doc in extractedDocParts)
+        if (doc.textContent != null && doc.textContent!.trim().isNotEmpty)
+          '[Attached File: ${doc.fileName}]\n${doc.textContent}',
+    ];
+
+    await _runClaudeTurn(
+      svc,
+      initialPrompt: promptParts.join('\n\n'),
+      images: images,
+      mode: mode,
+      alreadyStarted: false,
+    );
+  }
+
+  Future<void> _runClaudeTurn(
+    ClaudeCodeService svc, {
+    String? initialPrompt,
+    List<({String mimeType, String base64Data})> images = const [],
+    String mode = 'code',
+    bool alreadyStarted = false,
+  }) async {
+    var currentAssistantId = _uuid.v4();
+    var currentStreamMsg = ChatMessage(
+      id: currentAssistantId,
+      content: '',
+      role: ChatRole.assistant,
+      timestamp: DateTime.now(),
+    );
+    _messages.add(currentStreamMsg);
+    _streamingStatus = null;
+    notifyListeners();
+
     final turnCompleter = Completer<void>();
     _activeClaudeTurn = turnCompleter;
     final textBuffer = StringBuffer();
+
+    void insertCardSplittingNarration(ChatMessage cardMsg) {
+      final hasNarration = textBuffer.toString().trim().isNotEmpty;
+      final idx = _messages.indexWhere((m) => m.id == currentAssistantId);
+      if (hasNarration && idx != -1) {
+        _messages[idx] = currentStreamMsg.copyWith(
+          content: textBuffer.toString().trim(),
+          isIntermediate: true,
+        );
+        textBuffer.clear();
+        _messages.insert(idx + 1, cardMsg);
+        currentAssistantId = _uuid.v4();
+        currentStreamMsg = ChatMessage(
+          id: currentAssistantId,
+          content: '',
+          role: ChatRole.assistant,
+          timestamp: DateTime.now(),
+        );
+        _messages.insert(idx + 2, currentStreamMsg);
+      } else if (idx != -1) {
+        _messages.insert(idx, cardMsg);
+      } else {
+        _messages.add(cardMsg);
+      }
+      notifyListeners();
+    }
 
     final turnSub = svc.events.listen((event) {
       if (_isDisposed) {
@@ -3835,9 +4185,12 @@ class PlaygroundController extends ChangeNotifier {
         case ClaudeChunkEvent(:final text):
           _streamingStatus = null;
           textBuffer.write(text);
-          final idx = _messages.indexWhere((m) => m.id == assistantId);
+          final idx = _messages.indexWhere((m) => m.id == currentAssistantId);
           if (idx != -1) {
-            _messages[idx] = streamMsg.copyWith(content: textBuffer.toString());
+            _messages[idx] = currentStreamMsg.copyWith(
+              content: textBuffer.toString(),
+              isIntermediate: false,
+            );
             _notifyStreamingListeners();
           }
         case ClaudeStatusEvent(:final message):
@@ -3846,7 +4199,6 @@ class PlaygroundController extends ChangeNotifier {
           _notifyStreamingListeners();
         case ClaudeToolUseEvent(:final toolId, :final toolName, :final input):
           _log('[ClaudeCode] Tool call: $toolName');
-          final idx = _messages.indexWhere((m) => m.id == assistantId);
           final callMsg = ChatMessage(
             id: toolId.isNotEmpty ? toolId : _uuid.v4(),
             content: 'Calling tool: $toolName with arguments: ${jsonEncode(input)}',
@@ -3856,12 +4208,7 @@ class PlaygroundController extends ChangeNotifier {
             toolArguments: input,
             timestamp: DateTime.now(),
           );
-          if (idx != -1) {
-            _messages.insert(idx, callMsg);
-          } else {
-            _messages.add(callMsg);
-          }
-          notifyListeners();
+          insertCardSplittingNarration(callMsg);
         case ClaudeToolResultEvent(
             :final toolId,
             :final toolName,
@@ -3869,7 +4216,6 @@ class PlaygroundController extends ChangeNotifier {
             :final output,
           ):
           _log('[ClaudeCode] Tool result: $toolName (error=$isError)');
-          final idx = _messages.indexWhere((m) => m.id == assistantId);
           final resMsg = ChatMessage(
             id: toolId.isNotEmpty ? '${toolId}_res' : _uuid.v4(),
             content: output,
@@ -3882,12 +4228,7 @@ class PlaygroundController extends ChangeNotifier {
             ),
             timestamp: DateTime.now(),
           );
-          if (idx != -1) {
-            _messages.insert(idx, resMsg);
-          } else {
-            _messages.add(resMsg);
-          }
-          notifyListeners();
+          insertCardSplittingNarration(resMsg);
         case ClaudePermissionRequestEvent(
             :final requestId,
             :final toolName,
@@ -3987,32 +4328,19 @@ class PlaygroundController extends ChangeNotifier {
     });
 
     try {
-      if (!svc.isRunning) {
-        await svc.start(
-          workspaceDir: _workspaceDirectory,
-          mode: mode,
-          mcpServers: _servers,
-        );
-      }
-      if (!turnCompleter.isCompleted && svc.isRunning) {
-        final images = <({String mimeType, String base64Data})>[];
-        if (attachments != null) {
-          for (final att in attachments) {
-            if (att.bytes != null && ImageOptimizer.isImageMime(att.mimeType)) {
-              images.add((
-                mimeType: att.mimeType,
-                base64Data: base64Encode(att.bytes!),
-              ));
-            }
-          }
+      if (!alreadyStarted) {
+        if (!svc.isRunning) {
+          await svc.start(
+            workspaceDir: _workspaceDirectory,
+            mode: mode,
+            mcpServers: _servers,
+          );
         }
-        final promptParts = <String>[
-          if (text.trim().isNotEmpty) text,
-          for (final doc in extractedDocParts)
-            if (doc.textContent != null && doc.textContent!.trim().isNotEmpty)
-              '[Attached File: ${doc.fileName}]\n${doc.textContent}',
-        ];
-        svc.sendPrompt(promptParts.join('\n\n'), images: images);
+        if (!turnCompleter.isCompleted && svc.isRunning) {
+          svc.sendPrompt(initialPrompt ?? '', images: images);
+          await turnCompleter.future;
+        }
+      } else {
         await turnCompleter.future;
       }
     } finally {
@@ -4023,7 +4351,7 @@ class PlaygroundController extends ChangeNotifier {
       _streamingStatus = null;
       _flushStreamingListeners();
       _cancelStreamingThrottle();
-      final idx = _messages.indexWhere((m) => m.id == assistantId);
+      final idx = _messages.indexWhere((m) => m.id == currentAssistantId);
       if (idx != -1 && _messages[idx].content.trim().isEmpty) {
         _messages.removeAt(idx);
       }

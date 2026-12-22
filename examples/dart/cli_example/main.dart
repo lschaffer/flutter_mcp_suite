@@ -197,6 +197,8 @@ Future<void> main(List<String> args) async {
               break;
             }
             print('[log] $message');
+          case AgentSteerInjectedEvent(:final message):
+            print('[steer] $message');
           case AgentToolResultEvent(
             :final toolName,
             :final parameters,

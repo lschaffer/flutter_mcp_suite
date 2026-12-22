@@ -848,3 +848,118 @@ In headless `stream-json` mode (`-p --permission-prompt-tool stdio`), Claude Cod
 - [x] **4. Unit & Widget Tests (`flutter_ui_mcp_core/test/claude_code_ui_test.dart`):**
   - Added controller test verifying `onAskUserQuestion` returns `updatedInput.answers` with `always: false`.
   - Added widget test verifying inline `_AskUserQuestionCard` option selection, custom answer override, and dismiss (fixed `Material` background layering for `ListTile`/`CheckboxListTile` ink splashes).
+
+---
+
+## 34. `dart_mcp_core`, `flutter_ui_mcp_core` & `flutter_ui_mcp` — Antigravity-Style Prompt Queue & Mid-Turn Steering (Queue, Send Now `→`, Reorder `↑`/`↓`, Remove `✕`)
+
+**Files:**
+- `dart_mcp_core/lib/src/agents/agents_engine.dart` (`McpAgentEngine` mid-turn user steering)
+- `dart_mcp_core/lib/src/claude_code/claude_code_service.dart`, `claude_code_service_io.dart`, `claude_code_service_stub.dart` (`steerPrompt` / mid-turn stdin injection)
+- `flutter_ui_mcp_core/lib/src/models/queued_prompt.dart` (new pure model, exported via `flutter_ui_mcp_core.dart`)
+- `flutter_ui_mcp_core/lib/playground_controller.dart` (queue state, auto-drain, mid-turn steering)
+- `flutter_ui_mcp_core/lib/src/widgets/prompt_queue_panel.dart` (new compact Antigravity-style queue tray widget)
+- `flutter_ui_mcp_core/lib/src/widgets/mcp_chat_input_bar.dart` (keep input & attachments active while generating + Queue & Stop buttons + `PromptQueuePanel`)
+- `flutter_ui_mcp/lib/flutter_ui_mcp_widget.dart` (`_buildInputBar` wired to `PromptQueuePanel`, Queue + Stop buttons, and active input while generating)
+- `dart_mcp_core/test/` & `flutter_ui_mcp_core/test/` (unit + widget tests)
+
+### Goal / UX Specification
+While an agent turn is running (`isGenerating == true`), the chat input box must remain **active and editable** (never idle/locked) so the user can compose follow-up prompts into an Antigravity-style **Prompt Queue** above the composer:
+- **Queue while running:** Submitting text (and optional attachments/images) while `isGenerating == true` appends a `QueuedPrompt` to the queue and clears the composer immediately.
+- **Auto-drain:** When the active turn finishes normally (not stopped via Cancel), the first queued prompt automatically starts as the next turn.
+- **Keep queue on Stop:** Clicking **Stop (`cancelGeneration()`)** stops the active turn but preserves remaining queued items so the user can edit, reorder, remove, or trigger them manually.
+- **Per-item controls in the Queue Tray:**
+  - **`→` Send Now (Steer):** Immediately removes the item from the queue and injects it into the actively running agent engine without waiting for the current multi-step turn to finish.
+  - **`↑` / `↓` Reorder:** Move queued prompts up or down in execution order (disabled at top/bottom bounds).
+  - **`✕` Remove:** Delete an item from the queue (plus optional `Clear all` in the header).
+
+### Required Changes
+
+#### Phase 34.1 — `dart_mcp_core`: Mid-Turn Steering in `McpAgentEngine` & `ClaudeCodeService`
+- [x] **`McpAgentEngine` (`agents_engine.dart`):**
+  - Maintain a per-agent steering buffer (`Map<String, List<ChatMessage>> _pendingSteerMessages`) and emit a new `AgentSteerInjectedEvent(String message)` (sealed subtype of `AgentEvent`) when a steered prompt is consumed.
+  - Add `bool injectUserMessage(String agentKey, String text, {List<ChatContentPart>? parts})` (returns `true` if `agentKey` is currently running and the message was queued for mid-turn injection, `false` otherwise).
+  - At the top of each tool-loop iteration (and immediately after tool results are appended, before the next LLM call), drain `_pendingSteerMessages[agentKey]` into the conversation `messages` list as `ChatRole.user` messages and emit `AgentSteerInjectedEvent` so the LLM immediately adjusts its plan on the next step without losing completed tool work.
+  - Clear any leftover `_pendingSteerMessages[agentKey]` on `cancel(agentKey)` / run completion.
+- [x] **`ClaudeCodeService` (`claude_code_service.dart`, `claude_code_service_io.dart`, `claude_code_service_stub.dart`):**
+  - Add `bool steerPrompt(String text, {List<({String mimeType, String base64Data})> images = const [], List<String> contextFiles = const []})`: when `isRunning && state.isTurnActive`, writes a `{"type":"user","message":{"role":"user","content":[...]}}` NDJSON frame directly to `stdin` (Claude Code `--input-format stream-json` natively injects mid-turn user frames) without resetting `state.isTurnActive` or emitting a duplicate `ClaudeStartEvent`.
+
+#### Phase 34.2 — `flutter_ui_mcp_core`: `QueuedPrompt`, `PlaygroundController` Queue & `PromptQueuePanel`
+- [x] **Model (`queued_prompt.dart`):**
+  - `class QueuedPrompt { final String id; final String text; final List<MessageAttachment> attachments; final List<ChatContentPart> parts; final DateTime createdAt; }`
+- [x] **Controller API (`playground_controller.dart`):**
+  - Add `final List<QueuedPrompt> _promptQueue = [];` and `final List<ChatMessage> _pendingSteerMessages = [];`.
+  - Expose:
+    - `List<QueuedPrompt> get promptQueue => List.unmodifiable(_promptQueue);`
+    - `QueuedPrompt enqueuePrompt(String text, {List<MessageAttachment>? attachments, List<ChatContentPart>? parts})`
+    - `void moveQueuedPromptUp(String id)` / `void moveQueuedPromptDown(String id)` / `void reorderQueuedPrompt(int oldIndex, int newIndex)`
+    - `void removeQueuedPrompt(String id)` / `void clearPromptQueue()`
+    - `Future<void> sendQueuedPromptNow(String id)` — removes the item from `_promptQueue`:
+      - If `!_generating`: immediately calls `sendMessage(item.text, attachments: item.attachments)`.
+      - If `_generating && isClaudeCodeActive`: appends the user `ChatMessage` to `_messages`, logs `[Steer]`, and calls `_claudeCodeService!.steerPrompt(...)`.
+      - If `_generating` (standard LLM / MCP tool loop): appends the user `ChatMessage` to `_messages`, pushes it into `_pendingSteerMessages` (drained at the top of `while (continueLoop)` before the next LLM call — and if currently mid-stream before any tool execution, optionally sets `_steerInterruptRequested = true` so the active stream yields immediately to the steered LLM turn without printing `⏹️ Generation stopped by user.`).
+  - Update `sendMessage(String text, {List<MessageAttachment>? attachments})`:
+    - When `_generating == true`: instead of silently returning, snapshot `attachments` + `_pendingParts`, call `enqueuePrompt(...)`, clear `_pendingParts`, and `notifyListeners()`.
+    - In `finally` after `_generating = false`: if `!_cancelRequested && _promptQueue.isNotEmpty`, dequeue the first item (`_promptQueue.removeAt(0)`) and schedule `Future.microtask(() => sendMessage(next.text, attachments: next.attachments))`.
+    - In `clearChat()`: clear `_promptQueue` and `_pendingSteerMessages`.
+- [x] **Queue UI (`prompt_queue_panel.dart`):**
+  - Render a compact, themed tray (max height ~150px scrollable) right above the input box whenever `controller.promptQueue.isNotEmpty`:
+    - Header row: queue icon + `Queued (${queue.length})` + `Clear` action.
+    - Compact item cards with index badge, single-line ellipsis preview + tooltip of full text, optional attachment count badge, and 4 compact icon buttons: **`→` (Send Now)**, **`↑` (Move Up)**, **`↓` (Move Down)**, **`✕` (Remove)**.
+- [x] **Composer updates (`mcp_chat_input_bar.dart` & `flutter_ui_mcp_widget.dart`):**
+  - Keep `SubPromptListEditor`, attach button, and clipboard paste button **enabled** while `isGenerating == true`.
+  - Update `hintText` while generating to `'Add a follow-up to the queue...'`.
+  - Render `PromptQueuePanel(controller: ...)` directly above the composer in both `McpChatInputBar` and `McpPlayground._buildInputBar`.
+  - In `trailing` when `isGenerating == true`, render a compact `Row(mainAxisSize: MainAxisSize.min)` containing:
+    1. **Queue/Send button** (enabled when composer has text or attachments; tooltip: `'Add to queue'`, calls `onSend` → `enqueuePrompt`).
+    2. **Stop button** (`Icons.stop_rounded` in `errorContainer`, tooltip: `'Stop generation'`, calls `cancelGeneration()`).
+  - Ensure `Enter` / submit shortcut while generating triggers `onSend` (queuing the prompt and clearing `_inputCtrl` + `_attachments`).
+
+#### Phase 34.3 — Tests & Verification
+- [x] `dart_mcp_core/test/`: unit test `McpAgentEngine.injectUserMessage(...)` verifying a steered user message is injected between tool-call iterations and emits `AgentSteerInjectedEvent`.
+- [x] `flutter_ui_mcp_core/test/`:
+  - Controller tests for `enqueuePrompt`, `moveQueuedPromptUp`/`Down`, `removeQueuedPrompt`, auto-drain after turn completion, preserving queue on `cancelGeneration()`, and `sendQueuedPromptNow` mid-turn steering (both standard loop and mocked Claude Code).
+  - Widget tests for `PromptQueuePanel` and `McpChatInputBar` verifying composer stays enabled while `isGenerating == true`, buttons (`→`, `↑`, `↓`, `✕`) work, and `↑`/`↓` disable at list boundaries.
+
+---
+
+## 35. `dart_mcp_core` & `flutter_ui_mcp_core` — Fix Claude Code Accumulated Narration Re-Display, Compact 2–3 Line Intermediate Cards, and Background Task Auto-Continue
+
+**Files:**
+- `dart_mcp_core/lib/src/models/models.dart` (`ChatMessage` optional `bool isIntermediate` flag or `MessageType`)
+- `dart_mcp_core/lib/src/claude_code/claude_code_protocol.dart` (`task_started`, `task_progress`, `task_notification`, `<task-notification>` XML)
+- `dart_mcp_core/lib/src/claude_code/claude_code_service_io.dart` (active background tasks + 2.5s idle auto-continue)
+- `flutter_ui_mcp_core/lib/playground_controller.dart` (`_sendMessageViaClaudeCode` L3784–4025)
+- `flutter_ui_mcp_core/lib/src/widgets/chat_bubble.dart` (compact 2–3 line card with expand + existing `Icons.zoom_in` magnifier)
+- `dart_mcp_core/test/claude_code_protocol_test.dart` & `flutter_ui_mcp_core/test/claude_code_ui_test.dart`
+
+### Root Causes Observed (Screenshot in TealKit Desktop Coder Mode with `LlmProvider.claudeCode`)
+1. **Same growing assistant bubble re-displayed below every tool approval / execution (`playground_controller.dart` L3808–3896):**
+   - `_sendMessageViaClaudeCode` creates a single `assistantId` message and a single `textBuffer = StringBuffer()` for the entire multi-tool turn.
+   - Every `ClaudeToolUseEvent` / `ClaudeToolResultEvent` calls `_messages.insert(idx, ...)` **above** `assistantId`, pushing that exact same `assistantId` bubble below every new tool card without ever flushing or clearing `textBuffer`.
+   - Result: all 15+ intermediate narrations concatenate without separators (`...5.2.The build...sweep.With...sweep.gpu.rs...`) and the entire growing wall of text reappears below every single tool approval/execution.
+2. **Stalling after starting a background command (`"I'm waiting for the background test/clippy run; once it reports, I'll rebuild..."`):**
+   - Unlike `cli.vscode` (`0.1.35+`) and `cli.vs` (`0.1.15+`), `dart_mcp_core`'s `claude_code_protocol.dart` & `claude_code_service_io.dart` do not yet handle Claude Code's `system/task_started`, `system/task_progress`, `system/task_notification`, or `<task-notification>` XML events, nor do they auto-continue when all background tasks finish while idle.
+   - When Claude ends its turn (`ClaudeDoneEvent`) waiting for a background command, `PlaygroundController` goes Idle and silently drops the subsequent `task_notification`, forcing the user to type `continue` manually.
+3. **Intermediate narrations clutter the chat transcript:**
+   - Intermediate assistant progress messages before tool calls do not need full-height bubbles; a compact 2–3 line card with the existing magnifier (`Icons.zoom_in` → `_showFullScreenOutput`) keeps the conversation clean while keeping the final answer full-size.
+
+### Required Changes
+- [x] **1. Flush & Split Intermediate Narration per Tool Step (`playground_controller.dart` `_sendMessageViaClaudeCode`):**
+  - Maintain a mutable `currentAssistantId` and `textBuffer`.
+  - When `ClaudeToolUseEvent` arrives:
+    - If `textBuffer.toString().trim().isNotEmpty`, finalize the current `currentAssistantId` message in place (with `isIntermediate: true`), leave it **above** the tool call, call `textBuffer.clear()`, and allocate a fresh `currentAssistantId` placeholder **after** the tool call.
+    - If `textBuffer` is empty, simply insert the tool call above the empty placeholder as before.
+  - Ensure that if a new assistant text block starts after a previous block without an intervening tool call, a paragraph separator (`\n\n`) is inserted instead of gluing sentences together (`5.2.The build...`).
+  - Only the final assistant message (when `ClaudeDoneEvent` arrives with no following tool call) keeps `isIntermediate: false` so it renders as a full assistant reply.
+- [x] **2. Compact 2–3 Line Intermediate Card (`models.dart` & `chat_bubble.dart`):**
+  - Add `final bool isIntermediate;` (default `false`, preserved in `copyWith` & JSON serialization) to `ChatMessage` (also usable by standard MCP tool-calling loops when the model outputs commentary alongside a tool call).
+  - In `ChatBubble`, when `message.isIntermediate == true`:
+    - Render a compact, subtly tinted card showing only **2–3 lines** (`maxLines: 3, overflow: TextOverflow.ellipsis` or collapsible preview ~64–72px high) with a small `Step note` / `Intermediate` badge, an inline expand/collapse toggle, and the existing **`Icons.zoom_in` magnifier** button to open the full text in `_showFullScreenOutput`.
+- [x] **3. Background Task Tracking & Idle Auto-Continue (`claude_code_protocol.dart`, `claude_code_service_io.dart`, `playground_controller.dart`):**
+  - Port `ClaudeBackgroundTaskInfo` and events `ClaudeBackgroundTaskStartedEvent`, `ClaudeBackgroundTaskProgressEvent`, `ClaudeBackgroundTaskDoneEvent` (`system/task_started`, `system/task_progress`, `system/task_notification`, plus deduplicated `<task-notification>` XML parsing — matching `cli.vscode/src/claudeCodeBackend.ts`).
+  - Track active background tasks in `ClaudeCodeService` and expose `activeBackgroundTasks` + `autoContinueBackgroundTasks` (default `true` in `ClaudeCodeConfig`).
+  - When all background tasks finish while idle (`!state.isTurnActive && activeBackgroundTasks.isEmpty`), schedule a 2.5s auto-continue timer (cancelled if Claude wakes up on its own via `start`/`chunk`) that automatically triggers a continuation turn in `PlaygroundController` (or shows a compact **Background task running / finished** banner with **`Continue`** button).
+- [x] **4. Unit & Widget Tests:**
+  - `dart_mcp_core/test/claude_code_protocol_test.dart`: test `task_started`, `task_progress`, `task_notification`, and `<task-notification>` XML deduplication.
+  - `flutter_ui_mcp_core/test/claude_code_ui_test.dart`: test that multi-tool Claude turns emit separate `isIntermediate: true` messages above each tool call (without concatenating or re-showing prior narration below later tools), test that `ChatBubble` renders `isIntermediate: true` clamped to 3 lines with the `Icons.zoom_in` magnifier, and test auto-continue after `ClaudeBackgroundTaskDoneEvent`.

@@ -1,3 +1,15 @@
+## 1.5.40
+
+* **Antigravity-Style Prompt Queue & Mid-Turn Steering (Todo #34)**:
+  * Added exported `QueuedPrompt` model and `PromptQueuePanel` tray (active Claude background-task banner with `SteppedThinkingSpinner`, queued prompt list with `→` Send now, `↑`/`↓` Reorder, `✕` Remove, and `Clear`).
+  * Added `PlaygroundController` queue API (`promptQueue`, `enqueuePrompt`, `moveQueuedPromptUp`/`Down`, `reorderQueuedPrompt`, `removeQueuedPrompt`, `clearPromptQueue`, `sendQueuedPromptNow`), queueing in `sendMessage` while generating, auto-draining on normal finish, preserving the queue on `cancelGeneration()`, and mid-turn steering for both Claude Code and the standard LLM loop.
+  * Kept `McpChatInputBar` composer, attach, and paste active while generating with `'Add a follow-up to the queue...'` hint, plain-`Enter` submit (`SubPromptListEditor.onSubmitted`), and dual **Add to queue** + **Stop** buttons.
+* **Claude Code Per-Tool Intermediate Cards & Background Auto-Continue (Todo #35)**:
+  * Refactored `_sendMessageViaClaudeCode` into `_runClaudeTurn(...)` + `_attachToClaudeAutoContinuation()` to flush/split intermediate narration above each tool call/result as `isIntermediate: true` (keeping only the final reply full-size) and seamlessly attach to idle background-task auto-continuations.
+  * Added compact 3-line `_IntermediateStepCard` (`Step note` badge, inline expand/collapse toggle, and `Icons.zoom_in` full-screen magnifier) in `ChatBubble`, plus `PlaygroundController.claudeBackgroundTasks` and `continueClaudeBackgroundTasks()`.
+* **Dependency Upgrade & Tests**:
+  * Upgraded `dart_mcp_core` (`^1.5.34`); added `test/prompt_queue_test.dart` and expanded `test/claude_code_ui_test.dart`.
+
 ## 1.5.39
 
 * **Interactive Claude Code `AskUserQuestion` Support (`tool_permission_service.dart`, `playground_controller.dart`, `pending_tool_approval_card.dart`, `mcp_chat_view.dart`)**:

@@ -73,6 +73,18 @@ class ChatBubble extends StatelessWidget {
         controller!.messages.last.id == message.id;
 
     final showTypingIndicator = isActive && !isUser && message.content.isEmpty;
+
+    if (!isUser &&
+        !isSystem &&
+        message.isIntermediate &&
+        !showTypingIndicator &&
+        message.content.trim().isNotEmpty) {
+      return _IntermediateStepCard(
+        message: message,
+        onFullScreen: () => _showFullScreenOutput(context, message.content),
+      );
+    }
+
     final contentToShow = (isActive && !isUser && message.content.isNotEmpty)
         ? '${message.content} ▌'
         : message.content;
@@ -2127,6 +2139,136 @@ class ChatBubble extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _IntermediateStepCard extends StatefulWidget {
+  final ChatMessage message;
+  final VoidCallback onFullScreen;
+
+  const _IntermediateStepCard({
+    required this.message,
+    required this.onFullScreen,
+  });
+
+  @override
+  State<_IntermediateStepCard> createState() => _IntermediateStepCardState();
+}
+
+class _IntermediateStepCardState extends State<_IntermediateStepCard> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final text = widget.message.content.trim();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 12.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(width: 40),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 8,
+              ),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.03)
+                    : Colors.black.withValues(alpha: 0.025),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: isDark ? 0.35 : 0.6,
+                  ),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.notes_rounded,
+                        size: 14,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Step note',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: Icon(
+                          _expanded
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 16,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        tooltip: _expanded ? 'Collapse' : 'Expand',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 24,
+                          minHeight: 24,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () =>
+                            setState(() => _expanded = !_expanded),
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          Icons.zoom_in,
+                          size: 16,
+                          color: theme.colorScheme.primary,
+                        ),
+                        tooltip: 'View full screen',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 24,
+                          minHeight: 24,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: widget.onFullScreen,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  _expanded
+                      ? SelectableText(
+                          text,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        )
+                      : Text(
+                          text,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

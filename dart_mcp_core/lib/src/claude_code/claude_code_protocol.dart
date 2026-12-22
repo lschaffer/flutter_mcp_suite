@@ -144,6 +144,7 @@ class ClaudeCodeConfig {
   final String model;
   final List<String> additionalDirs;
   final bool shareTealKitMcp;
+  final bool autoContinueBackgroundTasks;
 
   const ClaudeCodeConfig({
     this.cliPath = '',
@@ -152,6 +153,7 @@ class ClaudeCodeConfig {
     this.model = '',
     this.additionalDirs = const [],
     this.shareTealKitMcp = false,
+    this.autoContinueBackgroundTasks = true,
   });
 
   factory ClaudeCodeConfig.fromLlmConfig(LlmConfig cfg) => ClaudeCodeConfig(
@@ -163,6 +165,7 @@ class ClaudeCodeConfig {
         model: cfg.model.trim(),
         additionalDirs: cfg.claudeAdditionalDirs,
         shareTealKitMcp: cfg.shareTealKitMcp,
+        autoContinueBackgroundTasks: true,
       );
 
   ClaudeCodeConfig copyWith({
@@ -172,6 +175,7 @@ class ClaudeCodeConfig {
     String? model,
     List<String>? additionalDirs,
     bool? shareTealKitMcp,
+    bool? autoContinueBackgroundTasks,
   }) {
     return ClaudeCodeConfig(
       cliPath: cliPath ?? this.cliPath,
@@ -180,6 +184,58 @@ class ClaudeCodeConfig {
       model: model ?? this.model,
       additionalDirs: additionalDirs ?? this.additionalDirs,
       shareTealKitMcp: shareTealKitMcp ?? this.shareTealKitMcp,
+      autoContinueBackgroundTasks:
+          autoContinueBackgroundTasks ?? this.autoContinueBackgroundTasks,
+    );
+  }
+}
+
+/// Snapshot of a background task reported by Claude Code CLI
+/// (`system/task_started`, `system/task_progress`, `system/task_notification`).
+class ClaudeBackgroundTaskInfo {
+  final String taskId;
+  final String? taskType;
+  final String description;
+  final String status;
+  final String? lastToolName;
+  final String? summary;
+  final String? outputFile;
+  final int startedAtMs;
+  final int updatedAtMs;
+
+  const ClaudeBackgroundTaskInfo({
+    required this.taskId,
+    this.taskType,
+    required this.description,
+    this.status = 'running',
+    this.lastToolName,
+    this.summary,
+    this.outputFile,
+    required this.startedAtMs,
+    required this.updatedAtMs,
+  });
+
+  ClaudeBackgroundTaskInfo copyWith({
+    String? taskId,
+    String? taskType,
+    String? description,
+    String? status,
+    String? lastToolName,
+    String? summary,
+    String? outputFile,
+    int? startedAtMs,
+    int? updatedAtMs,
+  }) {
+    return ClaudeBackgroundTaskInfo(
+      taskId: taskId ?? this.taskId,
+      taskType: taskType ?? this.taskType,
+      description: description ?? this.description,
+      status: status ?? this.status,
+      lastToolName: lastToolName ?? this.lastToolName,
+      summary: summary ?? this.summary,
+      outputFile: outputFile ?? this.outputFile,
+      startedAtMs: startedAtMs ?? this.startedAtMs,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
     );
   }
 }
@@ -417,6 +473,48 @@ class ClaudeRateLimitEvent extends ClaudeCodeEvent {
   const ClaudeRateLimitEvent(this.rateLimit);
 }
 
+class ClaudeBackgroundTaskStartedEvent extends ClaudeCodeEvent {
+  final ClaudeBackgroundTaskInfo task;
+  final List<ClaudeBackgroundTaskInfo> activeTasks;
+
+  const ClaudeBackgroundTaskStartedEvent({
+    required this.task,
+    required this.activeTasks,
+  });
+}
+
+class ClaudeBackgroundTaskProgressEvent extends ClaudeCodeEvent {
+  final ClaudeBackgroundTaskInfo task;
+  final List<ClaudeBackgroundTaskInfo> activeTasks;
+
+  const ClaudeBackgroundTaskProgressEvent({
+    required this.task,
+    required this.activeTasks,
+  });
+}
+
+class ClaudeBackgroundTaskDoneEvent extends ClaudeCodeEvent {
+  final String taskId;
+  final String? taskType;
+  final String description;
+  final String status;
+  final String summary;
+  final String? outputFile;
+  final int remainingCount;
+  final List<ClaudeBackgroundTaskInfo> activeTasks;
+
+  const ClaudeBackgroundTaskDoneEvent({
+    required this.taskId,
+    this.taskType,
+    required this.description,
+    required this.status,
+    required this.summary,
+    this.outputFile,
+    required this.remainingCount,
+    required this.activeTasks,
+  });
+}
+
 class ClaudeDoneEvent extends ClaudeCodeEvent {
   final String? sessionId;
 
@@ -446,6 +544,8 @@ class ClaudeParserState {
   int lastThinkingHeartbeatMs = 0;
   final Map<String, String> toolNamesById = {};
   final Map<String, ClaudePendingControlRequest> pendingControlRequests = {};
+  final Map<String, ClaudeBackgroundTaskInfo> activeBackgroundTasks = {};
+  final Set<String> notifiedTaskIds = {};
   List<ClaudeModelOption> models = List<ClaudeModelOption>.from(
     kFallbackClaudeModels,
   );
@@ -461,7 +561,58 @@ class ClaudeParserState {
     lastThinkingHeartbeatMs = 0;
     toolNamesById.clear();
     pendingControlRequests.clear();
+    activeBackgroundTasks.clear();
+    notifiedTaskIds.clear();
   }
+}
+
+String _extractXmlTag(String xml, String tag) {
+  final re = RegExp('<$tag>([\\s\\S]*?)</$tag>', caseSensitive: false);
+  final m = re.firstMatch(xml);
+  return m?.group(1)?.trim() ?? '';
+}
+
+String _normalizeBgTaskStatus(Object? raw) {
+  final lower = (raw ?? 'completed').toString().trim().toLowerCase();
+  if (lower == 'failed' || lower == 'error') return 'failed';
+  if (lower == 'stopped' || lower == 'cancelled' || lower == 'killed') {
+    return 'stopped';
+  }
+  return 'completed';
+}
+
+/// Parses Claude Code's `<task-notification>...</task-notification>` XML block
+/// emitted inside `user` messages when a background command finishes.
+({String taskId, String status, String summary, String? outputFile})?
+    parseTaskNotificationXml(String text) {
+  if (text.isEmpty || !text.contains('<task-notification>')) return null;
+  final blockMatch = RegExp(
+    r'<task-notification>([\s\S]*?)</task-notification>',
+    caseSensitive: false,
+  ).firstMatch(text);
+  if (blockMatch == null) return null;
+  final inner = blockMatch.group(1) ?? '';
+  final taskId = _extractXmlTag(inner, 'task-id').isNotEmpty
+      ? _extractXmlTag(inner, 'task-id')
+      : _extractXmlTag(inner, 'task_id');
+  if (taskId.isEmpty) return null;
+  final status = _normalizeBgTaskStatus(
+    _extractXmlTag(inner, 'status').isNotEmpty
+        ? _extractXmlTag(inner, 'status')
+        : 'completed',
+  );
+  final summary = _extractXmlTag(inner, 'summary').isNotEmpty
+      ? _extractXmlTag(inner, 'summary')
+      : _extractXmlTag(inner, 'result');
+  final rawOut = _extractXmlTag(inner, 'output-file').isNotEmpty
+      ? _extractXmlTag(inner, 'output-file')
+      : _extractXmlTag(inner, 'output_file');
+  return (
+    taskId: taskId,
+    status: status,
+    summary: summary,
+    outputFile: rawOut.isNotEmpty ? rawOut : null,
+  );
 }
 
 /// Normalizes a workspace path into Claude Code's `~/.claude/projects/<slug>`.
@@ -642,6 +793,108 @@ List<ClaudeCodeEvent> translateClaudeStreamObject(
         );
       } else if (subtype == 'status' && obj['status'] != null) {
         events.add(ClaudeStatusEvent(obj['status'].toString()));
+      } else if (subtype == 'task_started') {
+        final taskId = (obj['task_id'] ?? obj['taskId'] ?? 'bg_$ts')
+            .toString()
+            .trim();
+        final rawType = (obj['task_type'] ?? obj['taskType'] ?? '')
+            .toString()
+            .trim();
+        final taskType = rawType.isEmpty ? null : rawType;
+        final description =
+            (obj['description'] ?? obj['summary'] ?? 'Background task')
+                .toString()
+                .trim();
+        state.notifiedTaskIds.remove(taskId);
+        final task = ClaudeBackgroundTaskInfo(
+          taskId: taskId,
+          taskType: taskType,
+          description: description,
+          status: 'running',
+          startedAtMs: ts,
+          updatedAtMs: ts,
+        );
+        state.activeBackgroundTasks[taskId] = task;
+        events.add(
+          ClaudeBackgroundTaskStartedEvent(
+            task: task,
+            activeTasks: List.unmodifiable(state.activeBackgroundTasks.values),
+          ),
+        );
+      } else if (subtype == 'task_progress') {
+        final taskId = (obj['task_id'] ?? obj['taskId'] ?? '').toString().trim();
+        if (taskId.isNotEmpty) {
+          final existing = state.activeBackgroundTasks[taskId];
+          final description = (obj['description'] ??
+                  existing?.description ??
+                  'Background task')
+              .toString()
+              .trim();
+          final rawTool = (obj['last_tool_name'] ??
+                  obj['lastToolName'] ??
+                  existing?.lastToolName ??
+                  '')
+              .toString()
+              .trim();
+          final rawSummary =
+              (obj['summary'] ?? existing?.summary ?? '').toString().trim();
+          final rawType = (obj['task_type'] ?? obj['taskType'] ?? '')
+              .toString()
+              .trim();
+          final updated = ClaudeBackgroundTaskInfo(
+            taskId: taskId,
+            taskType:
+                existing?.taskType ?? (rawType.isEmpty ? null : rawType),
+            description: description,
+            status: 'running',
+            lastToolName: rawTool.isEmpty ? null : rawTool,
+            summary: rawSummary.isEmpty ? null : rawSummary,
+            startedAtMs: existing?.startedAtMs ?? ts,
+            updatedAtMs: ts,
+          );
+          state.activeBackgroundTasks[taskId] = updated;
+          events.add(
+            ClaudeBackgroundTaskProgressEvent(
+              task: updated,
+              activeTasks:
+                  List.unmodifiable(state.activeBackgroundTasks.values),
+            ),
+          );
+        }
+      } else if (subtype == 'task_notification') {
+        final taskId = (obj['task_id'] ?? obj['taskId'] ?? 'bg_$ts')
+            .toString()
+            .trim();
+        if (state.notifiedTaskIds.add(taskId)) {
+          final existing = state.activeBackgroundTasks.remove(taskId);
+          final status = _normalizeBgTaskStatus(obj['status']);
+          final description = (obj['description'] ??
+                  existing?.description ??
+                  'Background task')
+              .toString()
+              .trim();
+          final summary =
+              (obj['summary'] ?? obj['result'] ?? description).toString().trim();
+          final rawOut =
+              (obj['output_file'] ?? obj['outputFile'] ?? '').toString().trim();
+          final rawType = (obj['task_type'] ?? obj['taskType'] ?? '')
+              .toString()
+              .trim();
+          events.add(
+            ClaudeBackgroundTaskDoneEvent(
+              taskId: taskId,
+              taskType:
+                  existing?.taskType ?? (rawType.isEmpty ? null : rawType),
+              description: description,
+              status: status,
+              summary: summary,
+              outputFile: rawOut.isEmpty ? null : rawOut,
+              remainingCount: state.activeBackgroundTasks.length,
+              activeTasks:
+                  List.unmodifiable(state.activeBackgroundTasks.values),
+            ),
+          );
+        }
       }
       break;
 
@@ -722,7 +975,11 @@ List<ClaudeCodeEvent> translateClaudeStreamObject(
         }
       } else if (innerType == 'content_block_start') {
         final block = inner['content_block'];
-        if (block is Map && block['type'] == 'tool_use') {
+        if (block is Map && block['type'] == 'text') {
+          if (state.streamedTextInTurn) {
+            events.add(const ClaudeChunkEvent('\n\n'));
+          }
+        } else if (block is Map && block['type'] == 'tool_use') {
           final name = (block['name'] ?? 'tool').toString();
           final id = block['id']?.toString();
           if (id != null && id.isNotEmpty) {
@@ -777,10 +1034,39 @@ List<ClaudeCodeEvent> translateClaudeStreamObject(
 
     case 'user':
       final msg = obj['message'];
-      final content = msg is Map ? msg['content'] : null;
-      if (content is! List) break;
-      for (final block in content) {
-        if (block is! Map || block['type'] != 'tool_result') continue;
+      final rawMsgContent = msg is Map ? msg['content'] : null;
+
+      void emitXmlTaskNotification(String rawText) {
+        final parsed = parseTaskNotificationXml(rawText);
+        if (parsed == null || !state.notifiedTaskIds.add(parsed.taskId)) return;
+        final existing = state.activeBackgroundTasks.remove(parsed.taskId);
+        final description = existing?.description ??
+            (parsed.summary.isNotEmpty ? parsed.summary : 'Background task');
+        events.add(
+          ClaudeBackgroundTaskDoneEvent(
+            taskId: parsed.taskId,
+            taskType: existing?.taskType,
+            description: description,
+            status: parsed.status,
+            summary: parsed.summary.isNotEmpty ? parsed.summary : description,
+            outputFile: parsed.outputFile,
+            remainingCount: state.activeBackgroundTasks.length,
+            activeTasks: List.unmodifiable(state.activeBackgroundTasks.values),
+          ),
+        );
+      }
+
+      if (rawMsgContent is String) {
+        emitXmlTaskNotification(rawMsgContent);
+      }
+      if (rawMsgContent is! List) break;
+      for (final block in rawMsgContent) {
+        if (block is! Map) continue;
+        if (block['type'] == 'text' && block['text'] is String) {
+          emitXmlTaskNotification(block['text'] as String);
+          continue;
+        }
+        if (block['type'] != 'tool_result') continue;
         final toolId = (block['tool_use_id'] ?? '').toString();
         final toolName = state.toolNamesById[toolId] ?? 'tool';
         final isError = block['is_error'] == true;

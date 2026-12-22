@@ -641,4 +641,115 @@ void main() {
       expect(resolved.arguments, [cliJs.path, '--version']);
     });
   });
+
+  group('Todo #35: Background tasks, XML deduplication & ChatMessage.isIntermediate', () {
+    test('translates task_started, task_progress, task_notification and deduplicates XML notification', () {
+      final state = ClaudeParserState();
+
+      final started = translateClaudeStreamObject({
+        'type': 'system',
+        'subtype': 'task_started',
+        'task_id': 'task_bg_1',
+        'task_type': 'bash',
+        'description': 'Running cargo test',
+      }, state, nowMs: 1000);
+      expect(started.single, isA<ClaudeBackgroundTaskStartedEvent>());
+      expect(state.activeBackgroundTasks.length, 1);
+
+      final progress = translateClaudeStreamObject({
+        'type': 'system',
+        'subtype': 'task_progress',
+        'task_id': 'task_bg_1',
+        'last_tool_name': 'Bash',
+        'summary': '12/40 tests passed',
+      }, state, nowMs: 2000);
+      final pEvent = progress.single as ClaudeBackgroundTaskProgressEvent;
+      expect(pEvent.task.summary, '12/40 tests passed');
+      expect(pEvent.task.lastToolName, 'Bash');
+
+      final done = translateClaudeStreamObject({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'task_bg_1',
+        'status': 'completed',
+        'summary': 'All 40 tests passed',
+        'output_file': '/tmp/task_bg_1.log',
+      }, state, nowMs: 3000);
+      final dEvent = done.single as ClaudeBackgroundTaskDoneEvent;
+      expect(dEvent.status, 'completed');
+      expect(dEvent.summary, 'All 40 tests passed');
+      expect(dEvent.outputFile, '/tmp/task_bg_1.log');
+      expect(dEvent.remainingCount, 0);
+      expect(state.activeBackgroundTasks, isEmpty);
+
+      // Duplicate XML notification for same task_id must be ignored
+      final dupXml = translateClaudeStreamObject({
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content':
+              '<task-notification><task-id>task_bg_1</task-id><status>completed</status><summary>Duplicate</summary></task-notification>',
+        },
+      }, state, nowMs: 3500);
+      expect(dupXml, isEmpty);
+
+      // Distinct XML notification parses and emits done
+      final xmlDone = translateClaudeStreamObject({
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'text',
+              'text':
+                  '<task-notification><task-id>task_bg_2</task-id><status>failed</status><summary>Clippy error</summary><output-file>/tmp/clippy.log</output-file></task-notification>',
+            },
+          ],
+        },
+      }, state, nowMs: 4000);
+      final xmlEvent = xmlDone.single as ClaudeBackgroundTaskDoneEvent;
+      expect(xmlEvent.taskId, 'task_bg_2');
+      expect(xmlEvent.status, 'failed');
+      expect(xmlEvent.summary, 'Clippy error');
+      expect(xmlEvent.outputFile, '/tmp/clippy.log');
+    });
+
+    test('emits paragraph separator on subsequent text content_block_start in same turn', () {
+      final state = ClaudeParserState();
+      final e1 = translateClaudeStreamObject({
+        'type': 'stream_event',
+        'event': {
+          'type': 'content_block_delta',
+          'delta': {'type': 'text_delta', 'text': 'First sentence.'},
+        },
+      }, state);
+      expect(e1.whereType<ClaudeChunkEvent>().map((c) => c.text).toList(), [
+        'First sentence.',
+      ]);
+
+      final sep = translateClaudeStreamObject({
+        'type': 'stream_event',
+        'event': {
+          'type': 'content_block_start',
+          'content_block': {'type': 'text'},
+        },
+      }, state);
+      expect(sep.whereType<ClaudeChunkEvent>().single.text, '\n\n');
+    });
+
+    test('ChatMessage.isIntermediate round-trips through copyWith and JSON', () {
+      final msg = ChatMessage.assistant('Checking...', isIntermediate: true);
+      expect(msg.isIntermediate, isTrue);
+      final json = msg.toJson();
+      expect(json['isIntermediate'], isTrue);
+      final restored = ChatMessage.fromJson(json);
+      expect(restored.isIntermediate, isTrue);
+      expect(restored.copyWith(isIntermediate: false).isIntermediate, isFalse);
+
+      final normal = ChatMessage.assistant('Final answer');
+      expect(normal.isIntermediate, isFalse);
+      expect(normal.toJson().containsKey('isIntermediate'), isFalse);
+      expect(ChatMessage.fromJson(normal.toJson()).isIntermediate, isFalse);
+    });
+  });
 }

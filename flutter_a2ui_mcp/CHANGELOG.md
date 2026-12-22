@@ -1,3 +1,8 @@
+## 1.2.24
+
+- **Synchronized Suite Upgrade**:
+  - Upgraded `dart_mcp_core` (`^1.5.34`) and `flutter_ui_mcp_core` (`^1.5.40`) with Prompt Queue & mid-turn steering (Todo #34) and Claude Code intermediate step cards & background task auto-continue (Todo #35).
+
 ## 1.2.23
 
 - **Synchronized Suite Upgrade**:

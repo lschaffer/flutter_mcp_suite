@@ -17,11 +17,15 @@ class ClaudeCodeService {
       StreamController<ClaudeCodeEvent>.broadcast();
   final ClaudeParserState state = ClaudeParserState();
   final void Function(String line)? onLog;
+  final Duration autoContinueDelay;
 
   ClaudeCodeConfig _config;
   Process? _process;
   StreamSubscription<String>? _stdoutSub;
   StreamSubscription<String>? _stderrSub;
+  Timer? _autoContinueTimer;
+  final List<({String taskId, String status, String description, String summary})>
+      _pendingCompletedTasks = [];
   bool _isRunning = false;
   String _workspaceDir = Directory.current.path;
   String _mode = 'code';
@@ -33,19 +37,100 @@ class ClaudeCodeService {
   ClaudeCodeService({
     ClaudeCodeConfig initialConfig = const ClaudeCodeConfig(),
     this.onLog,
+    this.autoContinueDelay = const Duration(milliseconds: 2500),
   }) : _config = initialConfig;
 
   Stream<ClaudeCodeEvent> get events => _eventsController.stream;
   ClaudeCodeConfig get config => _config;
   List<ClaudeModelOption> get models => state.models;
   ClaudeRateLimitInfo? get rateLimit => state.rateLimit;
+  List<ClaudeBackgroundTaskInfo> get activeBackgroundTasks =>
+      List.unmodifiable(state.activeBackgroundTasks.values);
   bool get isRunning => _isRunning;
   String? get detectedVersion => _detectedVersion;
   String? get detectedPath => _detectedPath;
 
   void _log(String line) => onLog?.call(line);
 
+  void _cancelAutoContinueTimer() {
+    _autoContinueTimer?.cancel();
+    _autoContinueTimer = null;
+  }
+
+  void _scheduleIdleAutoContinue() {
+    _cancelAutoContinueTimer();
+    if (!_config.autoContinueBackgroundTasks) return;
+    if (!_isRunning ||
+        state.isTurnActive ||
+        state.activeBackgroundTasks.isNotEmpty) {
+      return;
+    }
+    if (_pendingCompletedTasks.isEmpty) return;
+
+    _autoContinueTimer = Timer(autoContinueDelay, () {
+      _autoContinueTimer = null;
+      if (!_isRunning ||
+          state.isTurnActive ||
+          state.activeBackgroundTasks.isNotEmpty) {
+        return;
+      }
+      if (_pendingCompletedTasks.isEmpty) return;
+      final finished = List.of(_pendingCompletedTasks);
+      _pendingCompletedTasks.clear();
+      final lines = finished.map((t) {
+        final desc = t.description.isNotEmpty && t.description != t.summary
+            ? '${t.description}: ${t.summary}'
+            : (t.summary.isNotEmpty ? t.summary : t.description);
+        return '- Task ${t.taskId} (${t.status}): $desc';
+      });
+      final prompt =
+          '[Background task notification]\n${lines.join('\n')}\n\n'
+          'All background tasks have finished. Please review their outputs and continue.';
+      _log(
+        '[ClaudeCode] Auto-continuing idle session after ${finished.length} background task(s) finished.',
+      );
+      _emit(
+        const ClaudeStatusEvent(
+          'Background task finished — resuming Claude automatically...',
+        ),
+      );
+      sendPrompt(prompt);
+    });
+  }
+
+  void _trackAutoContinueLifecycle(ClaudeCodeEvent event) {
+    switch (event) {
+      case ClaudeStartEvent():
+      case ClaudeChunkEvent():
+        _cancelAutoContinueTimer();
+        _pendingCompletedTasks.clear();
+      case ClaudeBackgroundTaskStartedEvent():
+        _cancelAutoContinueTimer();
+      case ClaudeBackgroundTaskDoneEvent(
+          :final taskId,
+          :final status,
+          :final description,
+          :final summary,
+        ):
+        _pendingCompletedTasks.add((
+          taskId: taskId,
+          status: status,
+          description: description,
+          summary: summary,
+        ));
+        _scheduleIdleAutoContinue();
+      case ClaudeDoneEvent():
+        if (_pendingCompletedTasks.isNotEmpty &&
+            state.activeBackgroundTasks.isEmpty) {
+          _scheduleIdleAutoContinue();
+        }
+      default:
+        break;
+    }
+  }
+
   void _emit(ClaudeCodeEvent event) {
+    _trackAutoContinueLifecycle(event);
     if (!_eventsController.isClosed) {
       _eventsController.add(event);
     }
@@ -782,6 +867,9 @@ class ClaudeCodeService {
       unawaited(
         proc.exitCode.then((code) {
           if (_process != proc) return;
+          _cancelAutoContinueTimer();
+          _pendingCompletedTasks.clear();
+          state.activeBackgroundTasks.clear();
           _isRunning = false;
           _process = null;
           state.isTurnActive = false;
@@ -849,6 +937,8 @@ class ClaudeCodeService {
     }
     if (contentBlocks.isEmpty) return;
 
+    _cancelAutoContinueTimer();
+    _pendingCompletedTasks.clear();
     state.isTurnActive = true;
     state.streamedTextInTurn = false;
     _emit(const ClaudeStartEvent());
@@ -860,6 +950,53 @@ class ClaudeCodeService {
         'content': contentBlocks,
       },
     });
+  }
+
+  /// Injects a mid-turn user steering frame directly into the active Claude
+  /// Code CLI `stream-json` stdin without resetting [ClaudeParserState.isTurnActive]
+  /// or emitting a duplicate [ClaudeStartEvent].
+  ///
+  /// Returns `true` if the steering frame was sent; `false` if no turn is active.
+  bool steerPrompt(
+    String text, {
+    List<({String mimeType, String base64Data})> images = const [],
+    List<String> contextFiles = const [],
+  }) {
+    if (_process == null || !_isRunning || !state.isTurnActive) return false;
+
+    final contentBlocks = <Map<String, dynamic>>[];
+    var fullText = text;
+    if (contextFiles.isNotEmpty) {
+      final refs = contextFiles.map((f) => '@$f').join(' ');
+      fullText = '$refs\n\n$fullText';
+    }
+    if (fullText.trim().isNotEmpty) {
+      contentBlocks.add({'type': 'text', 'text': fullText});
+    }
+    for (final img in images) {
+      final cleaned =
+          img.base64Data.replaceFirst(RegExp(r'^data:[^;]+;base64,'), '');
+      if (cleaned.isEmpty) continue;
+      contentBlocks.add({
+        'type': 'image',
+        'source': {
+          'type': 'base64',
+          'media_type': img.mimeType,
+          'data': cleaned,
+        },
+      });
+    }
+    if (contentBlocks.isEmpty) return false;
+
+    _cancelAutoContinueTimer();
+    _writeStdin({
+      'type': 'user',
+      'message': {
+        'role': 'user',
+        'content': contentBlocks,
+      },
+    });
+    return true;
   }
 
   /// Sends a `control_response` replying to a pending `can_use_tool` request.
@@ -929,6 +1066,8 @@ class ClaudeCodeService {
 
   /// Resets the Claude session ID and restarts fresh if running.
   void clearSession() {
+    _cancelAutoContinueTimer();
+    _pendingCompletedTasks.clear();
     state.reset();
     if (_isRunning) {
       unawaited(
@@ -952,6 +1091,9 @@ class ClaudeCodeService {
   }
 
   Future<void> _stopProcessOnly() async {
+    _cancelAutoContinueTimer();
+    _pendingCompletedTasks.clear();
+    state.activeBackgroundTasks.clear();
     final oldStdout = _stdoutSub;
     final oldStderr = _stderrSub;
     _stdoutSub = null;
@@ -1255,6 +1397,8 @@ class ClaudeCodeService {
   }
 
   Future<void> dispose() async {
+    _cancelAutoContinueTimer();
+    _pendingCompletedTasks.clear();
     await _stopProcessOnly();
     _cleanupTempMcpConfig();
     await _eventsController.close();

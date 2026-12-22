@@ -1,3 +1,14 @@
+## 1.5.34
+
+- **Mid-Turn Steering in `McpAgentEngine` & `ClaudeCodeService` (Todo #34)**:
+  - Added `AgentSteerInjectedEvent` and `McpAgentEngine.injectUserMessage(agentKey, text, {parts})` to drain steered user messages between tool-loop iterations (and continue looping if steered input arrives on a no-tool reply).
+  - Added `ClaudeCodeService.steerPrompt(...)` (and matching Web/WASM stub) for mid-turn `stream-json` stdin injection without resetting `isTurnActive` or emitting duplicate `ClaudeStartEvent`s.
+- **Claude Code Background Tasks, `ChatMessage.isIntermediate` & Paragraph Separation (Todo #35)**:
+  - Added `ChatMessage.isIntermediate` (default `false`, preserved in `copyWith`, `toJson`, and `fromJson`).
+  - Added `ClaudeCodeConfig.autoContinueBackgroundTasks` (default `true`), `ClaudeBackgroundTaskInfo`, `ClaudeBackgroundTaskStartedEvent` / `ProgressEvent` / `DoneEvent`, `parseTaskNotificationXml`, deduplicated `system/task_*` & `<task-notification>` translation, `activeBackgroundTasks`, and 2.5s idle auto-continue timer in `ClaudeCodeService`.
+  - Emitted `\n\n` paragraph separators on subsequent `content_block_start` `text` blocks within a single turn so consecutive narrations no longer glue together.
+- **Unit Tests & Example Update**: Added `test/prompt_queue_steer_test.dart`, expanded `test/claude_code_protocol_test.dart`, and handled `AgentSteerInjectedEvent` in `examples/dart/cli_example/main.dart`.
+
 ## 1.5.33
 
 - **Claude Code `AskUserQuestion` Safety Guard (`claude_code_service_io.dart`)**:
